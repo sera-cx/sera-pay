@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Link } from "wouter";
 import { Check, ChevronDown, Copy, LayoutDashboard, LogOut, QrCode, ArrowLeft } from "lucide-react";
 
 export const SERAPAY_LOGO_URL = "/icon-512.png";
@@ -135,9 +134,9 @@ export function SeraPayHeader({
               <ArrowLeft size={16} />
             </button>
           ) : null}
-          <Link href="/" style={{ display: "flex", alignItems: "center", textDecoration: "none" }}>
+          <a href="/" style={{ display: "flex", alignItems: "center", textDecoration: "none" }}>
             <SeraLogo size={homeHeader ? 25 : compact ? 28 : 32} />
-          </Link>
+          </a>
           {afterLogoContent ? <div style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>{afterLogoContent}</div> : null}
         </div>
 

@@ -1,10 +1,4 @@
-import { accept } from "./accept";
-import { setRate } from "./set-rate";
-import { transfer } from "./transfer";
-import type { GuideContent } from "./types";
+import paymentQrComponent from "../PaymentQrCode.tsx?raw";
+import { createGuides } from "./definitions";
 
-export const guides = {
-  transfer,
-  "set-rate": setRate,
-  accept,
-} satisfies Record<string, GuideContent>;
+export const guides = createGuides(paymentQrComponent);

@@ -1,0 +1,480 @@
+.sera-landing {
+  --bg: #f4f5f8;
+  --surface: #ffffff;
+  --ink: #14211c;
+  --ink-2: #4a5a53;
+  --ink-3: #5f7068;
+  --line: rgba(10, 31, 26, 0.08);
+  --green: #22c55e;
+  --green-deep: #2f8f6a;
+  --green-ink: #1c6a4c;
+  --green-tint: #eefaf3;
+  --radius: 18px;
+  --shadow: 0 1px 2px rgba(10, 31, 26, 0.04), 0 8px 24px rgba(10, 31, 26, 0.05);
+}
+.sera-landing *,
+.sera-landing *::before,
+.sera-landing *::after {
+  box-sizing: border-box;
+}
+.sera-landing {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family:
+    Inter,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+.sera-landing a {
+  color: inherit;
+  text-decoration: none;
+}
+.sera-landing a:focus-visible {
+  outline: 3px solid var(--green-ink);
+  outline-offset: 3px;
+  border-radius: 8px;
+}
+.sera-landing .wrap {
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+/* Header */
+.sera-landing .site-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: rgba(255, 255, 255, 0.82);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--line);
+}
+.sera-landing .site-header .wrap {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  height: 64px;
+}
+.sera-landing .brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 17px;
+  letter-spacing: -0.01em;
+  flex-shrink: 0;
+}
+.sera-landing .brand img {
+  width: 32px;
+  height: 32px;
+  display: block;
+}
+.sera-landing .nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.sera-landing .nav a.link {
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.sera-landing .nav a.link:hover {
+  background: rgba(10, 31, 26, 0.05);
+  color: var(--ink);
+}
+.sera-landing .nav .btn {
+  margin-left: 8px;
+}
+
+/* Buttons */
+.sera-landing .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 20px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  transition:
+    transform 0.12s ease,
+    box-shadow 0.12s ease,
+    background 0.12s ease;
+}
+.sera-landing .btn:hover {
+  transform: translateY(-1px);
+}
+.sera-landing .btn-primary {
+  color: #fff;
+  background: linear-gradient(135deg, #287b58, #1b684a);
+  box-shadow: 0 6px 18px rgba(47, 143, 106, 0.28);
+}
+.sera-landing .btn-secondary {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+.sera-landing .btn-ghost {
+  color: var(--green-ink);
+  padding: 0 12px;
+}
+.sera-landing .btn-ghost:hover {
+  background: rgba(34, 197, 94, 0.08);
+}
+.sera-landing .btn-sm {
+  height: 38px;
+  padding: 0 16px;
+  font-size: 14px;
+}
+
+/* Hero */
+.sera-landing .hero {
+  padding: 80px 0 56px;
+}
+.sera-landing .eyebrow {
+  display: inline-block;
+  margin: 0 0 18px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--green-tint);
+  color: var(--green-ink);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.sera-landing h1 {
+  margin: 0 0 18px;
+  max-width: 900px;
+  text-wrap: balance;
+  font-size: 52px;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  font-weight: 700;
+}
+.sera-landing .lede {
+  margin: 0 0 32px;
+  max-width: 640px;
+  font-size: 19px;
+  color: var(--ink-2);
+}
+.sera-landing .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Sections */
+.sera-landing section {
+  padding: 40px 0;
+}
+.sera-landing h2 {
+  margin: 0 0 8px;
+  font-size: 28px;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  font-weight: 700;
+}
+.sera-landing .section-sub {
+  margin: 0 0 28px;
+  max-width: 620px;
+  color: var(--ink-2);
+}
+
+/* Guide cards */
+.sera-landing .guides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.sera-landing .card {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 28px;
+  box-shadow: var(--shadow);
+  transition:
+    transform 0.14s ease,
+    box-shadow 0.14s ease,
+    border-color 0.14s ease;
+}
+.sera-landing a.card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(34, 197, 94, 0.45);
+  box-shadow:
+    0 2px 4px rgba(10, 31, 26, 0.04),
+    0 14px 32px rgba(10, 31, 26, 0.08);
+}
+.sera-landing .card-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.sera-landing .icon {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--green-tint);
+  color: var(--green-deep);
+}
+.sera-landing .icon svg {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+.sera-landing .card h3 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  font-weight: 700;
+}
+.sera-landing .card .kicker {
+  margin: 2px 0 0;
+  font-size: 14px;
+  color: var(--ink-3);
+}
+.sera-landing .card p.body {
+  margin: 0 0 22px;
+  color: var(--ink-2);
+  font-size: 15.5px;
+}
+.sera-landing .card-foot {
+  margin-top: auto;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sera-landing .meta {
+  font-size: 13px;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+.sera-landing .go {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--green-ink);
+  white-space: nowrap;
+}
+
+/* Demo strip */
+.sera-landing .demo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 32px;
+  background: linear-gradient(135deg, #17382c, #23574a);
+  color: #fff;
+  border-radius: 22px;
+  padding: 36px 40px;
+}
+.sera-landing .demo h2 {
+  color: #fff;
+}
+.sera-landing .demo p {
+  margin: 0;
+  max-width: 560px;
+  color: rgba(255, 255, 255, 0.78);
+}
+.sera-landing .demo .btn {
+  background: #fff;
+  color: #17382c;
+  flex-shrink: 0;
+}
+
+/* Steps */
+.sera-landing .steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.sera-landing .steps li {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 24px;
+}
+.sera-landing .num {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: var(--green-tint);
+  color: var(--green-ink);
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 14px;
+}
+.sera-landing .steps h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.sera-landing .steps p {
+  margin: 0;
+  font-size: 14.5px;
+  color: var(--ink-2);
+}
+
+/* Safety */
+.sera-landing .safety {
+  margin-top: 24px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 32px;
+}
+.sera-landing .safety div {
+  padding-top: 18px;
+  border-top: 2px solid var(--green);
+}
+.sera-landing .safety h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.sera-landing .safety p {
+  margin: 0;
+  font-size: 14.5px;
+  color: var(--ink-2);
+}
+
+/* Footer */
+.sera-landing .site-footer {
+  margin-top: 40px;
+  padding: 28px 0 40px;
+  border-top: 1px solid var(--line);
+}
+.sera-landing .site-footer .wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  font-size: 14px;
+  color: var(--ink-3);
+}
+.sera-landing .site-footer a {
+  color: var(--green-ink);
+  font-weight: 600;
+}
+.sera-landing .foot-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+
+@media (max-width: 900px) {
+  .sera-landing .steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sera-landing h1 {
+    font-size: 42px;
+  }
+}
+@media (max-width: 720px) {
+  .sera-landing .wrap {
+    padding: 0 18px;
+  }
+  .sera-landing .nav a.link {
+    display: none;
+  }
+  .sera-landing .hero {
+    padding: 48px 0 32px;
+  }
+  .sera-landing h1 {
+    font-size: 34px;
+  }
+  .sera-landing .lede {
+    font-size: 17px;
+  }
+  .sera-landing section {
+    padding: 28px 0;
+  }
+  .sera-landing h2 {
+    font-size: 24px;
+  }
+  .sera-landing .guides,
+  .sera-landing .safety {
+    grid-template-columns: 1fr;
+  }
+  .sera-landing .safety {
+    gap: 22px;
+  }
+  .sera-landing .card {
+    padding: 22px;
+  }
+  .sera-landing .demo {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 28px 24px;
+    gap: 22px;
+  }
+  .sera-landing .actions .btn {
+    flex: 1 1 auto;
+  }
+}
+@media (max-width: 460px) {
+  .sera-landing .steps {
+    grid-template-columns: 1fr;
+  }
+  .sera-landing .actions .btn {
+    width: 100%;
+    flex: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .sera-landing .site-header .wrap {
+    gap: 8px;
+  }
+  .sera-landing .nav .btn {
+    margin-left: 0;
+    padding: 0 12px;
+  }
+  .sera-landing .card-foot {
+    flex-wrap: wrap;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sera-landing .btn,
+  .sera-landing .card {
+    transition: none;
+  }
+  .sera-landing .btn:hover,
+  .sera-landing a.card:hover {
+    transform: none;
+  }
+}

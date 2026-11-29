@@ -10,7 +10,7 @@ export function IntegrationHeader({ flow }: { flow: Flow }) {
   return (
     <header className="si-guide-header">
       <div className="si-guide-bar">
-        <Link href="/" aria-label="SeraPay homepage"><SeraLogo /></Link>
+        <a href="/" aria-label="SeraPay homepage"><SeraLogo /></a>
         <nav className="si-nav" aria-label="Integration guides">
           {flows.map(name => (
             <Link key={name} href={widgetGuidePath(name, network)} aria-current={flow === name ? "page" : undefined}>

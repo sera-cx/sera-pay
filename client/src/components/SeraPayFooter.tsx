@@ -11,9 +11,9 @@ export function SeraPayFooter({ sections = [], compact = false }: { sections?: F
     <footer className="border-t border-[#4ECE9A]/20 bg-[#EAF7F0] px-6 py-8 text-[#3D5A4F]">
       <div className="mx-auto w-full max-w-[1240px]">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <Link href="/" className="inline-flex w-fit items-center no-underline">
+          <a href="/" className="inline-flex w-fit items-center no-underline">
             <SeraLogo size={compact ? 24 : 30} />
-          </Link>
+          </a>
           <p className="m-0 text-xs leading-relaxed">
             Accept stablecoins globally with self-custody settlement.
           </p>
@@ -36,7 +36,7 @@ export function SeraPayFooter({ sections = [], compact = false }: { sections?: F
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#4ECE9A]/20 pt-4 text-[11px]">
           <p className="m-0">© {new Date().getFullYear()} SeraPay</p>
-          <Link href="/" className="text-[#3D5A4F] no-underline hover:text-[#00C853]">Home</Link>
+          <a href="/" className="text-[#3D5A4F] no-underline hover:text-[#00C853]">Home</a>
         </div>
       </div>
     </footer>

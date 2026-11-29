@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SeraPay | Stablecoin payment API guides</title>
+    <meta
+      name="description"
+      content="Accept, swap, transfer and price stablecoins with the Sera API. Four integration guides, each with an AI build prompt and a Sepolia test checklist."
+    />
+    <link rel="canonical" href="https://pay.sera.cx/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="SeraPay" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content="https://pay.sera.cx/" />
+    <meta
+      property="og:title"
+      content="SeraPay | Stablecoin payment API guides"
+    />
+    <meta
+      property="og:description"
+      content="Four integration guides for the Sera API: Accept, Swap, Transfer and Set Rate."
+    />
+    <meta property="og:image" content="https://pay.sera.cx/og-home.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="714" />
+    <meta property="og:image:alt" content="Payment links and QR codes" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@seraprotocol" />
+    <meta name="twitter:title" content="SeraPay | Stablecoin payment API guides" />
+    <meta name="twitter:description" content="Four integration guides for the Sera API: Accept, Swap, Transfer and Set Rate." />
+    <meta name="twitter:image" content="https://pay.sera.cx/og-home.png" />
+    <meta name="twitter:image:alt" content="Payment links and QR codes" />
+    <meta name="theme-color" content="#22c55e" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/src/pages/landing-page.css" />
+  </head>
+  <body class="sera-landing">
+    <header class="site-header">
+      <div class="wrap">
+        <a class="brand" href="/" aria-label="SeraPay homepage">
+          <img src="/icon-192.png" alt="" width="32" height="32" />
+          <span>SeraPay</span>
+        </a>
+        <nav class="nav" aria-label="Guides">
+          <a class="link" href="/accept/guide">Accept</a>
+          <a class="link" href="/swap/guide">Swap</a>
+          <a class="link" href="/transfer/guide">Transfer</a>
+          <a class="link" href="/set-rate/guide">Set Rate</a>
+          <a class="btn btn-primary btn-sm" href="/demo">Try the demo</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <div class="wrap">
+        <section class="hero">
+          <p class="eyebrow">Sera API guides</p>
+          <h1>Build stablecoin payments on Sera</h1>
+          <p class="lede">
+            Four guides for accepting, swapping, sending and pricing
+            stablecoins. Each one includes a prompt you can paste into your
+            coding assistant and a testnet checklist to pass before you go live.
+          </p>
+          <div class="actions">
+            <a class="btn btn-primary" href="/accept/guide"
+              >Start with Accept</a
+            >
+            <a class="btn btn-secondary" href="/demo">Try the demo</a>
+            <a class="btn btn-ghost" href="https://docs.sera.cx/api-reference/"
+              >API reference <span aria-hidden="true">&rarr;</span></a
+            >
+          </div>
+        </section>
+
+        <section aria-labelledby="guides-h">
+          <h2 id="guides-h">Pick a guide</h2>
+          <p class="section-sub">
+            Every guide starts on Ethereum Sepolia and ends with a mainnet
+            launch check.
+          </p>
+
+          <div class="guides">
+            <a
+              class="card"
+              href="/accept/guide"
+              aria-labelledby="accept-card-title"
+            >
+              <div class="card-top">
+                <span class="icon" aria-hidden="true">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1.2" />
+                    <rect x="14" y="3.5" width="6.5" height="6.5" rx="1.2" />
+                    <rect x="3.5" y="14" width="6.5" height="6.5" rx="1.2" />
+                    <path
+                      d="M14 14h2.5v2.5H14zM20.5 14v2.5M14 20.5h2.5M20.5 20.5h-1.5v-1.5"
+                    />
+                  </svg>
+                </span>
+                <div>
+                  <h3 id="accept-card-title">Accept</h3>
+                  <p class="kicker">Payment links and QR codes</p>
+                </div>
+              </div>
+              <p class="body">
+                Choose the token you receive, set a price or let the customer
+                enter one, and share the link as a QR code. Customers can pay in
+                the same token or a different one, for example a 10 USDC invoice
+                paid in XSGD. Conversions are verified against settlement before
+                you mark an invoice paid.
+              </p>
+              <div class="card-foot">
+                <span class="meta"
+                  >{{accept.steps}} steps &middot; {{accept.checks}} testnet
+                  checks</span
+                >
+                <span class="go"
+                  >Open guide <span aria-hidden="true">&rarr;</span></span
+                >
+              </div>
+            </a>
+
+            <a
+              class="card"
+              href="/swap/guide"
+              aria-labelledby="swap-card-title"
+            >
+              <div class="card-top">
+                <span class="icon" aria-hidden="true">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M4 8h14M14.5 4.5 18 8l-3.5 3.5" />
+                    <path d="M20 16H6M9.5 12.5 6 16l3.5 3.5" />
+                  </svg>
+                </span>
+                <div>
+                  <h3 id="swap-card-title">Swap</h3>
+                  <p class="kicker">Stablecoin to stablecoin</p>
+                </div>
+              </div>
+              <p class="body">
+                Show a live quote, let the user approve it in their wallet, and
+                track the order from submitted to settled. Signatures are
+                gas-free, and quotes refresh about every 25 seconds so users
+                never sign a stale price.
+              </p>
+              <div class="card-foot">
+                <span class="meta"
+                  >{{swap.steps}} steps &middot; {{swap.checks}} testnet
+                  checks</span
+                >
+                <span class="go"
+                  >Open guide <span aria-hidden="true">&rarr;</span></span
+                >
+              </div>
+            </a>
+
+            <a
+              class="card"
+              href="/transfer/guide"
+              aria-labelledby="transfer-card-title"
+            >
+              <div class="card-top">
+                <span class="icon" aria-hidden="true">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M20.5 3.5 10.5 13.5" />
+                    <path d="M20.5 3.5 14 20.5l-3.5-7-7-3.5z" />
+                  </svg>
+                </span>
+                <div>
+                  <h3 id="transfer-card-title">Transfer</h3>
+                  <p class="kicker">Wallet to wallet</p>
+                </div>
+              </div>
+              <p class="body">
+                Send a whitelisted ERC-20 token to any recipient. The sender
+                reviews the recipient, amount and network fee, signs the exact
+                transfer, and Sera broadcasts it and returns the transaction
+                hash.
+              </p>
+              <div class="card-foot">
+                <span class="meta"
+                  >{{transfer.steps}} steps &middot; {{transfer.checks}} testnet
+                  checks</span
+                >
+                <span class="go"
+                  >Open guide <span aria-hidden="true">&rarr;</span></span
+                >
+              </div>
+            </a>
+
+            <a
+              class="card"
+              href="/set-rate/guide"
+              aria-labelledby="set-rate-card-title"
+            >
+              <div class="card-top">
+                <span class="icon" aria-hidden="true">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M4 6h10M18 6h2M4 12h3M11 12h9M4 18h11M19 18h1" />
+                    <circle cx="16" cy="6" r="2" />
+                    <circle cx="9" cy="12" r="2" />
+                    <circle cx="17" cy="18" r="2" />
+                  </svg>
+                </span>
+                <div>
+                  <h3 id="set-rate-card-title">Set Rate</h3>
+                  <p class="kicker">Limit orders at your price</p>
+                </div>
+              </div>
+              <p class="body">
+                Publish a rate from a funded Vault balance. Orders rest on the
+                Sera orderbook, fill in parts at your price or better, and can
+                be cancelled at any time. Track every fill as it settles.
+              </p>
+              <div class="card-foot">
+                <span class="meta"
+                  >{{set-rate.steps}} steps &middot; {{set-rate.checks}} testnet
+                  checks</span
+                >
+                <span class="go"
+                  >Open guide <span aria-hidden="true">&rarr;</span></span
+                >
+              </div>
+            </a>
+          </div>
+        </section>
+
+        <section aria-labelledby="demo-h">
+          <div class="demo">
+            <div>
+              <h2 id="demo-h">See it running first</h2>
+              <p>
+                SeraPay is a working checkout built on these same APIs. Create a
+                payment link, scan the QR and pay on Sepolia before you write
+                any code.
+              </p>
+            </div>
+            <a class="btn" href="/demo">Open the demo</a>
+          </div>
+        </section>
+
+        <section aria-labelledby="how-h">
+          <h2 id="how-h">How every guide works</h2>
+          <p class="section-sub">
+            The same four stages, whichever flow you build.
+          </p>
+          <ol class="steps" role="list">
+            <li>
+              <div class="num" aria-hidden="true">1</div>
+              <h3>Let AI build it</h3>
+              <p>
+                Copy the integration prompt into your coding assistant with your
+                project open. It carries the API calls and the Sepolia tests.
+              </p>
+            </li>
+            <li>
+              <div class="num" aria-hidden="true">2</div>
+              <h3>Or integrate by hand</h3>
+              <p>
+                Follow the steps, with request examples, transaction history,
+                and retry and recovery cases for each flow.
+              </p>
+            </li>
+            <li>
+              <div class="num" aria-hidden="true">3</div>
+              <h3>Test on Sepolia</h3>
+              <p>
+                Work through the checklist with test tokens until every item
+                passes.
+              </p>
+            </li>
+            <li>
+              <div class="num" aria-hidden="true">4</div>
+              <h3>Go live</h3>
+              <p>
+                Switch to mainnet config and fresh credentials, run one small
+                real transaction, then open it to customers.
+              </p>
+            </li>
+          </ol>
+        </section>
+
+        <section aria-labelledby="safe-h">
+          <h2 id="safe-h">Built for safe launches</h2>
+          <p class="section-sub">
+            The guides spend as much time on what can go wrong as on the happy
+            path.
+          </p>
+          <div class="safety">
+            <div>
+              <h3>The wallet owner signs every action</h3>
+              <p>
+                Payments, swaps, transfers and orders each need their own
+                signature.
+              </p>
+            </div>
+            <div>
+              <h3>Testnet and live stay separate</h3>
+              <p>Each network has its own keys, token addresses and records.</p>
+            </div>
+            <div>
+              <h3>No double sends</h3>
+              <p>
+                Every guide covers lost responses and reloads, so a user is
+                never asked to pay twice.
+              </p>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <span>Need every field and endpoint? The full reference is at <a
+          href="https://docs.sera.cx/api-reference/">docs.sera.cx</a>.</span>
+        <span class="foot-links">
+          <a href="https://docs.testnet.sera.cx/api-reference/">Testnet docs</a>
+          <a href="https://sera.cx">sera.cx</a>
+        </span>
+      </div>
+    </footer>
+  </body>
+</html>

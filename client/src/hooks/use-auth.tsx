@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { usePrivy, useWallets } from "@privy-io/react-auth";
 import { useLocation } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
+import { MERCHANT_HOME_PATH } from "@/const";
 import {
   DASHBOARD_API_KEY_STORAGE_KEY,
   DASHBOARD_AUTH_INVALID_EVENT,
@@ -28,6 +29,10 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const STORAGE_KEY = DASHBOARD_API_KEY_STORAGE_KEY;
 const WALLET_KEY = DASHBOARD_WALLET_STORAGE_KEY;
+
+function keepCurrentFlowAfterLogin(path: string) {
+  return path.replace(/\/$/, "") === MERCHANT_HOME_PATH || path.startsWith("/wallet/") || path.startsWith("/pay");
+}
 
 type WalletInfo = {
   address: string;
@@ -163,7 +168,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setWalletAddress(null);
       setError(null);
       if (authenticated) void privyLogout();
-      setLocation("/");
+      setLocation(MERCHANT_HOME_PATH);
     };
     window.addEventListener(DASHBOARD_SESSION_EXPIRED_EVENT, handleExpiredDashboardSession);
     return () => window.removeEventListener(DASHBOARD_SESSION_EXPIRED_EVENT, handleExpiredDashboardSession);
@@ -427,9 +432,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 setApiKey(key);
                 setError(null);
                 setRetryCount(0);
-                const p = window.location.pathname;
-                const stayPut = p === "/" || p.startsWith("/wallet/") || p.startsWith("/pay");
-                if (!stayPut) setLocation("/dashboard");
+                if (!keepCurrentFlowAfterLogin(window.location.pathname)) setLocation("/dashboard");
                 return;
               }
               body = await res.json().catch(() => body);
@@ -451,11 +454,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setApiKey(key);
         setError(null);
         setRetryCount(0);
-        // Only redirect to /dashboard if the user is on a non-app page (e.g. /404).
-        // Do NOT redirect from: / (QR generator), /pay/* or /wallet/pay/* (payment flow), /wallet/history/*
-        const p = window.location.pathname;
-        const stayPut = p === "/" || p.startsWith("/wallet/") || p.startsWith("/pay");
-        if (!stayPut) {
+        if (!keepCurrentFlowAfterLogin(window.location.pathname)) {
           setLocation("/dashboard");
         }
       } catch (err: any) {
@@ -527,7 +526,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setWalletAddress(null);
     setError(null);
     if (authenticated) void privyLogout();
-    setLocation("/");
+    setLocation(MERCHANT_HOME_PATH);
   }, [authenticated, clearDashboardQueryCache, privyLogout, setLocation, walletAddress]);
 
   const isAuthenticated = authenticated;

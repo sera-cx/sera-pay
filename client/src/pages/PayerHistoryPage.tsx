@@ -3,7 +3,7 @@
  * Route: /wallet/history/:address
  */
 import { useState, useEffect } from "react";
-import { useParams, Link } from "wouter";
+import { useParams } from "wouter";
 import { explorerBaseUrl, getTransactionStatusLabel } from "@/lib/dashboard-utils";
 
 const font = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', sans-serif";
@@ -76,13 +76,13 @@ export default function PayerHistoryPage() {
       {/* Header */}
       <div style={{ background: "rgba(255,255,255,0.95)", backdropFilter: "blur(12px)", borderBottom: "1px solid rgba(0,0,0,0.06)", padding: "14px 20px", position: "sticky", top: 0, zIndex: 10 }}>
         <div style={{ maxWidth: 600, margin: "0 auto", display: "flex", alignItems: "center", gap: 12 }}>
-          <Link href="/">
+          <a href="/">
             <img
               src="/icon-512.png"
               alt="SeraPay"
               style={{ height: 26, objectFit: "contain", cursor: "pointer" }}
             />
-          </Link>
+          </a>
           <span style={{ fontSize: 14, fontWeight: 600, color: "#1C1C1E" }}>Payment History</span>
         </div>
       </div>

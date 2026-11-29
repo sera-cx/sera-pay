@@ -10,6 +10,7 @@ import { mainnet, sepolia } from "wagmi/chains";
 import { AuthProvider } from "./hooks/use-auth";
 import { ToastProvider } from "./components/toast-system";
 import { RouteLoadingFallback } from "./components/RouteLoadingFallback";
+import { MERCHANT_HOME_PATH } from "./const";
 import { getPrivyConfigError, privyConfig } from "./lib/privy-config";
 
 // ── Critical path: loaded eagerly (needed on first paint) ────────────────────
@@ -93,14 +94,14 @@ function Router() {
   return (
     <Suspense fallback={<RouteLoadingFallback />}>
       <Switch>
-        <Route path="/" component={Home} />
+        <Route path={MERCHANT_HOME_PATH} component={Home} />
         <Route path="/pay/:encoded" component={PayPage} />
         <Route path="/wallet/pay/:encoded" component={PayPage} />
         <Route path="/wallet/receipt/:txId" component={ReceiptPage} />
         <Route path="/dashboard" component={DashboardPage} />
         <Route path="/wallets" component={WalletsPage} />
         <Route path="/sub-wallets" component={WalletsPage} />
-        <Route path="/payments"><Redirect to="/" /></Route>
+        <Route path="/payments"><Redirect to={MERCHANT_HOME_PATH} replace /></Route>
         <Route path="/transactions" component={TransactionsPage} />
         <Route path="/settings" component={SettingsPage} />
         <Route path="/developer" component={DeveloperPage} />
