@@ -1,4 +1,4 @@
-import express, { type Express } from "express";
+import express, { type Express, type RequestHandler } from "express";
 import fs from "fs";
 import { type Server } from "http";
 import { nanoid } from "nanoid";
@@ -41,6 +41,18 @@ function isStaticAssetRequest(originalUrl: string): boolean {
   return STATIC_ASSET_PATH.test(decoded) || STATIC_ASSET_PATH.test(pathname);
 }
 
+function mountLandingPage(app: Express, serveLanding: RequestHandler) {
+  app.get("/", (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    // Existing merchant QR previews and in-flight Privy callbacks can still target the old homepage.
+    const query = new URLSearchParams(req.originalUrl.slice(1));
+    if (query.has("addr") || query.has("privy_oauth_state") || query.has("privy_oauth_code")) {
+      return res.redirect(302, "/demo" + req.originalUrl.slice(1));
+    }
+    next();
+  }, serveLanding);
+}
+
 export async function setupVite(app: Express, server: Server) {
   const { createServer: createViteServer } = await import("vite");
 
@@ -56,6 +68,14 @@ export async function setupVite(app: Express, server: Server) {
     appType: "custom",
   });
 
+  mountLandingPage(app, async (req, res, next) => {
+    try {
+      const html = await fs.promises.readFile(path.join(vite.config.root, "landing.html"), "utf8");
+      res.type("html").send(await vite.transformIndexHtml("/landing.html", html, req.originalUrl));
+    } catch (error) {
+      next(error);
+    }
+  });
   app.use(vite.middlewares);
   app.use("*", async (req, res, next) => {
     const url = req.originalUrl;
@@ -102,6 +122,8 @@ export function serveStatic(app: Express) {
       `Could not find the build directory: ${distPath}, make sure to build the client first`
     );
   }
+
+  mountLandingPage(app, (_req, res) => res.sendFile(path.join(distPath, "landing.html")));
 
   // Hashed assets (/assets/*.js, /assets/*.css) — immutable, 1 year cache
   app.use("/assets", express.static(path.join(distPath, "assets"), {

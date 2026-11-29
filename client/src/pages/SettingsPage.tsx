@@ -9,6 +9,7 @@ import { QRStyled, QR_STYLES, type QrMode, type QrStyle } from "@/components/QRS
 import { MAX_IMAGE_UPLOAD_BYTES, loadImage, readFileAsDataUrl, renderCroppedImageForUpload } from "@/lib/imageUpload";
 import { groupCurrenciesByRegion, loadSeraCurrencies, type SeraCurrency } from "@/lib/currencyCalculator";
 import { buildClientAppUrl } from "@/lib/app-url";
+import { MERCHANT_HOME_PATH } from "@/const";
 import { resolvePaymentChainId, TEST_PAYMENT_CHAIN_ID } from "@/lib/payment";
 import { useSeraApiConfig } from "@/hooks/use-gateway";
 import { useChainId } from "wagmi";
@@ -886,8 +887,8 @@ export function Settings() {
                   <div className="flex justify-center mb-4">
                     <QRStyled
                       value={profile?.walletAddress
-                        ? buildClientAppUrl(`/?addr=${profile.walletAddress}&chainId=${paymentChainId}`)
-                        : "https://pay.sera.cx"
+                        ? buildClientAppUrl(`${MERCHANT_HOME_PATH}?addr=${profile.walletAddress}&chainId=${paymentChainId}`)
+                        : buildClientAppUrl(MERCHANT_HOME_PATH)
                       }
                       size={240}
                       fgColor={qrFgColor}

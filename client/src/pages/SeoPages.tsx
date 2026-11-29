@@ -8,6 +8,7 @@
 
 import { SeraPayHeader } from "@/components/SeraPayHeader";
 import { SeraPayFooter } from "@/components/SeraPayFooter";
+import { MERCHANT_HOME_PATH } from "@/const";
 import { Link, useLocation } from "wouter";
 
 // ── Design tokens ─────────────────────────────────────────────────────────────
@@ -193,7 +194,7 @@ function SeoLayout({ children }: { children: React.ReactNode }) {
     <div style={{ minHeight: "100dvh", background: bg, fontFamily: font, color: darkText }}>
       <SeraPayHeader
         maxWidth={900}
-        primaryAction={{ label: "Get Started", onClick: () => setLocation("/") }}
+        primaryAction={{ label: "Get Started", onClick: () => setLocation(MERCHANT_HOME_PATH) }}
       />
       <main style={{ maxWidth: 800, margin: "0 auto", padding: "52px 24px 80px" }}>{children}</main>
       <SeoFooter />
@@ -274,7 +275,7 @@ function CtaBanner() {
       <h2 style={{ fontSize: 20, fontWeight: 800, color: "#fff", margin: "0 0 8px" }}>Start accepting multi-currency stablecoin payments today</h2>
       <p style={{ fontSize: 14, color: "rgba(255,255,255,0.85)", margin: "0 0 20px" }}>USDC, USDT, XSGD, EURC and more — all at once. No integration. No KYC. 60-second setup.</p>
       <div style={{ display: "flex", gap: 12, justifyContent: "center", flexWrap: "wrap" }}>
-        <Link href="/"><button style={{ background: "#fff", color: green, border: "none", borderRadius: 24, padding: "12px 28px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>Create Your Free Payment Page</button></Link>
+        <Link href={MERCHANT_HOME_PATH} style={{ background: "#fff", color: green, borderRadius: 24, padding: "12px 28px", fontSize: 14, fontWeight: 700, display: "inline-block", textDecoration: "none" }}>Create Your Free Payment Page</Link>
         <a href="https://monetapay.to" target="_blank" rel="noopener noreferrer" style={{ background: "rgba(255,255,255,0.15)", color: "#fff", border: "1px solid rgba(255,255,255,0.4)", borderRadius: 24, padding: "12px 28px", fontSize: 14, fontWeight: 600, textDecoration: "none", display: "inline-block" }}>Need more power? → Monetapay.to</a>
       </div>
     </div>

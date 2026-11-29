@@ -679,7 +679,7 @@ export function AppLayout({ children, pendingCount = 0, noPadding = false }: { c
       <aside className={cn("hidden md:flex flex-col border-r border-border bg-card fixed inset-y-0 z-10 transition-all duration-200", sidebarW)}>
         {/* Logo / header — clicking navigates to QR generator */}
         <div className={cn("h-14 flex items-center border-b border-border shrink-0 overflow-hidden", collapsed ? "justify-center px-0" : "justify-between gap-2 px-3")}>
-          <Link href="/" className="flex items-center hover:opacity-80 transition-opacity cursor-pointer">
+          <Link href="/demo" className="flex items-center hover:opacity-80 transition-opacity cursor-pointer">
             {collapsed ? (
               <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#00D1A0] to-[#00B88A] flex items-center justify-center shrink-0 shadow-sm">
                 <span className="text-white text-xs font-bold">S</span>

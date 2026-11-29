@@ -3,9 +3,10 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
 import { defineConfig, type PluginOption } from "vite";
+import { landingGuideStats } from "./scripts/landing-guide-stats";
 
 export default defineConfig(({ mode }) => {
-  const plugins: PluginOption[] = [react(), tailwindcss()];
+  const plugins: PluginOption[] = [react(), tailwindcss(), landingGuideStats()];
   if (mode === "development") plugins.push(jsxLocPlugin());
 
   return ({
@@ -29,6 +30,10 @@ export default defineConfig(({ mode }) => {
       // The @privy-io/react-auth pre-bundle is already minified by esbuild
       minify: "esbuild",
       rollupOptions: {
+        input: {
+          app: path.resolve(import.meta.dirname, "client/index.html"),
+          landing: path.resolve(import.meta.dirname, "client/landing.html"),
+        },
         // Externalize packages that are dynamically imported by @privy-io/react-auth
         // but are not installed as dependencies (optional peer deps)
         external: ["@farcaster/mini-app-solana", "jsdom-testing-mocks", "ws"],

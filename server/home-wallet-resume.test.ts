@@ -25,7 +25,7 @@ vi.mock("@/hooks/use-auth", () => ({ useAuth: () => state.auth }));
 vi.mock("@/hooks/use-merchant", () => ({ useMerchantProfile: () => state.profile }));
 vi.mock("@/hooks/use-gateway", () => ({ useSeraApiConfig: () => ({ data: { mode: "live" } }) }));
 vi.mock("wagmi", () => ({ useChainId: () => 1 }));
-vi.mock("wouter", () => ({ Link: "a", useLocation: () => ["/", state.navigate] }));
+vi.mock("wouter", () => ({ Link: "a", useLocation: () => ["/demo", state.navigate] }));
 vi.mock("@tanstack/react-query", () => ({ useQueryClient: () => state.queryClient }));
 vi.mock("@/lib/currencyCalculator", async (importOriginal) => ({
   ...await importOriginal<any>(),
@@ -39,7 +39,6 @@ vi.mock("@/components/QRStyled", () => ({
   QRStyled: (props: any) => React.createElement("div", { "data-qr-value": props.value }),
   QR_STYLES: [{ id: "rounded", label: "Rounded" }],
 }));
-vi.mock("@/components/NetworkSwitcher", () => ({ NetworkModeButton: () => React.createElement("button", { "aria-label": "Network" }), NetworkSwitcherModal: () => null }));
 vi.mock("@/pages/SeoPages", () => ({ SeoFooter: () => null }));
 
 import Home from "../client/src/pages/Home";
@@ -93,7 +92,7 @@ beforeEach(() => {
     removeItem: (key: string) => storage.delete(key),
   });
   vi.stubGlobal("window", {
-    location: { pathname: "/", href: "https://pay.sera.cx/", origin: "https://pay.sera.cx" },
+    location: { pathname: "/demo", href: "https://pay.sera.cx/demo", origin: "https://pay.sera.cx" },
     innerWidth: 390, setInterval, clearInterval, setTimeout, clearTimeout,
     addEventListener: vi.fn(), removeEventListener: vi.fn(),
   });
@@ -110,15 +109,15 @@ afterEach(async () => {
 });
 
 describe("Home wallet approval resumes the merchant's QR request", () => {
-  it("keeps the network switch and wallet menu in the production homepage header", async () => {
+  it("keeps the network switch and wallet menu in the merchant demo header", async () => {
     vi.stubEnv("DEV", false);
     vi.stubEnv("PROD", true);
     try {
       await mount();
       const header = renderer!.root.findByType("header");
       expect(header.props.style).toMatchObject({ position: "sticky", top: 0 });
-      expect(header.findByProps({ "aria-label": "Network" })).toBeDefined();
-      expect(renderer!.root.findAllByProps({ "aria-label": "Network" })).toHaveLength(1);
+      const networkButton = header.findByProps({ "aria-label": "Switch network" });
+      expect(networkButton.findAllByType("span").map(textOf)).toEqual(["Test", "Live"]);
       expect(renderer!.root.findByProps({ href: "/accept/guide" })).toBeDefined();
       await clickButton("Dashboard");
       expect(state.privy.login).toHaveBeenCalledTimes(1);

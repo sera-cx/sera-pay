@@ -1,9 +1,8 @@
 import { ListChecks, QrCode, Wallet } from "lucide-react";
 import { READ_SWAP_SETTLEMENT } from "./shared";
-import paymentQrComponent from "../PaymentQrCode.tsx?raw";
 import type { GuideContent } from "./types";
 
-export const accept: GuideContent = {
+export const createAcceptGuide = (paymentQrComponent: string): GuideContent => ({
   setup: [
     "Start on Sepolia with separate merchant and payer wallets. The merchant signs in before creating a link. Use their authenticated wallet as the receiver.",
     "Your app signs the link and saves each issued QR request. A reusable link can have many payments. A single-use link also needs an atomic reservation shared across payers and devices.",
@@ -295,4 +294,4 @@ await payments.recordSettlementOnce({
   ],
   production:
     "Use fresh mainnet config and credentials, create a new invoice for a small amount, and verify the customer status and merchant ledger against the CLOB order and fills before enabling real links.",
-};
+});
