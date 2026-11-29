@@ -100,9 +100,6 @@
 .sera-landing .nav .btn {
   margin-left: 8px;
 }
-.sera-landing .mobile-guides {
-  display: none;
-}
 
 /* Buttons */
 .sera-landing .btn {
@@ -414,14 +411,6 @@
   .sera-landing .nav a.link {
     display: none;
   }
-  .sera-landing .mobile-guides {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
-    padding: 0 8px;
-    font-size: 14px;
-    font-weight: 600;
-  }
   .sera-landing .hero {
     padding: 48px 0 32px;
   }
@@ -467,30 +456,6 @@
   }
 }
 
-.sera-landing .skip-link {
-  position: fixed;
-  top: 8px;
-  left: 8px;
-  z-index: 20;
-  padding: 8px 16px;
-  background: var(--surface);
-  color: var(--green-ink);
-  transform: translateY(-160%);
-}
-.sera-landing .skip-link:focus {
-  transform: translateY(0);
-}
-.sera-landing #guides-h,
-.sera-landing #landing-main {
-  scroll-margin-top: 80px;
-}
-.sera-landing #landing-main:focus {
-  outline: none;
-}
-.sera-landing #landing-main:focus-visible h1 {
-  text-decoration: underline 2px var(--green-ink);
-  text-underline-offset: 0.15em;
-}
 @media (max-width: 360px) {
   .sera-landing .site-header .wrap {
     gap: 8px;
