@@ -1,19 +1,19 @@
 const guides = {
   accept: {
-    title: "Accept stablecoin payments with Sera",
-    description: "Create merchant payment links, let customers review payment terms, and track payments with the Sera API.",
+    title: "Accept stablecoin payments",
+    description: "Build merchant payment links and QR codes in your app. Let customers review the amount and token at checkout, then track payments for each link.",
   },
   swap: {
-    title: "Swap stablecoins with Sera",
-    description: "Use the Sera API to get a quote, review swap amounts, sign with a wallet, and track settlement.",
+    title: "Swap stablecoins on Ethereum",
+    description: "Quote a stablecoin swap and show the minimum the user will receive. Use the Sera API to submit the signed order and track settlement.",
   },
   transfer: {
-    title: "Transfer tokens with Sera",
-    description: "Use the Sera API to prepare an ERC-20 transfer, review its network fee, sign with a wallet, and broadcast the transaction.",
+    title: "Transfer stablecoins between wallets",
+    description: "Prepare an ERC-20 transfer and review the recipient and network fee. Broadcast the signed transaction with the Sera API and record its hash.",
   },
   "set-rate": {
-    title: "Set a rate with Sera limit orders",
-    description: "Use the Sera API to preview a limit order, sign at your chosen rate, and follow fills and cancellations.",
+    title: "Set a rate with stablecoin limit orders",
+    description: "Place a limit order from a funded Sera Vault. Preview the rate, sign the order, track fills, and cancel the unfilled amount.",
   },
 } as const;
 
@@ -23,28 +23,35 @@ export function guideMetadata(originalUrl: string) {
   if (!match) return null;
   const flow = match[1] as keyof typeof guides;
   const { title, description } = guides[flow];
-  return { title: title + " | Sera API guides", description, url: "https://pay.sera.cx/" + flow + "/guide" };
+  return { title: title + " | Sera API guide", description, url: "https://pay.sera.cx/" + flow + "/guide" };
 }
 
 function guideTags(metadata: NonNullable<ReturnType<typeof guideMetadata>>) {
   const { title, description, url } = metadata;
-  const image = "https://pay.sera.cx/icon-512.png";
+  const image = "https://pay.sera.cx/og-home.png";
+  const imageAlt = "SeraPay checkout with a QR code for stablecoin payments";
   const article = { "@context": "https://schema.org", "@type": "TechArticle", headline: title, description, url, image };
   // All values come from the fixed guide catalog above. Only its canonical URL is shared.
   return `<title>${title}</title>
     <meta name="description" content="${description}" />
     <link rel="canonical" href="${url}" />
     <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="SeraPay" />
+    <meta property="og:locale" content="en_US" />
     <meta property="og:title" content="${title}" />
     <meta property="og:description" content="${description}" />
     <meta property="og:url" content="${url}" />
     <meta property="og:image" content="${image}" />
-    <meta property="og:image:width" content="512" />
-    <meta property="og:image:height" content="512" />
-    <meta name="twitter:card" content="summary" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="714" />
+    <meta property="og:image:alt" content="${imageAlt}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@seraprotocol" />
     <meta name="twitter:title" content="${title}" />
     <meta name="twitter:description" content="${description}" />
     <meta name="twitter:image" content="${image}" />
+    <meta name="twitter:image:alt" content="${imageAlt}" />
     <script type="application/ld+json">${JSON.stringify(article)}</script>`;
 }
 
