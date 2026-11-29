@@ -12,7 +12,10 @@ it("keeps the shared PNG below WhatsApp's recommended 600 KB limit", () => {
   expect(png.length).toBeLessThan(600_000);
 });
 
-function expectShareCard(html: string, type: "website" | "article", url: string) {
+function expectShareCard(
+  html: string, type: "website" | "article", url: string,
+  copy: { title: string; description: string; shareDescription?: string },
+) {
   const head = html.split("<head>")[1].split("</head>")[0]
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "").replace(/<!--[\s\S]*?-->/g, "");
   const tags = head.match(/<meta\s[^>]*>/gi) ?? [];
@@ -27,10 +30,13 @@ function expectShareCard(html: string, type: "website" | "article", url: string)
 
   const titles = [...head.matchAll(/<title>([^<]*)<\/title>/gi)];
   expect(titles).toHaveLength(1);
-  expect(meta("og:title")).toBe(titles[0][1]);
-  expect(meta("twitter:title")).toBe(titles[0][1]);
-  expect(meta("og:description")).toBe(meta("description"));
-  expect(meta("twitter:description")).toBe(meta("description"));
+  expect(titles[0][1]).toBe(copy.title);
+  expect(meta("og:title")).toBe(copy.title);
+  expect(meta("twitter:title")).toBe(copy.title);
+  expect(meta("description")).toBe(copy.description);
+  const shareDescription = copy.shareDescription ?? copy.description;
+  expect(meta("og:description")).toBe(shareDescription);
+  expect(meta("twitter:description")).toBe(shareDescription);
   expect(meta("og:site_name")).toBe("SeraPay");
   expect(meta("og:locale")).toBe("en_US");
   expect(meta("og:type")).toBe(type);
@@ -48,7 +54,11 @@ function expectShareCard(html: string, type: "website" | "article", url: string)
 
 it.each([["homepage", landing], ["merchant app", template]])(
   "shares the %s with the root site URL", (_name, html) => {
-    expectShareCard(html, "website", site + "/");
+    expectShareCard(html, "website", site + "/", {
+      title: "SeraPay | Stablecoin payment API guides",
+      description: "Accept, swap, transfer and price stablecoins with the Sera API. Four integration guides, each with an AI build prompt and a Sepolia test checklist.",
+      shareDescription: "Four integration guides for the Sera API: Accept, Swap, Transfer and Set Rate.",
+    });
   },
 );
 
@@ -64,9 +74,8 @@ it.each(["accept", "swap", "transfer", "set-rate"])("serves shareable metadata o
   expect(metadata).toEqual(guideMetadata(path));
   const html = renderGuideMetadata(template, metadata);
   const canonical = site + path;
-  expectShareCard(html, "article", canonical);
+  expectShareCard(html, "article", canonical, metadata);
   expect(html).toContain('<link rel="canonical" href="' + canonical + '"');
-  expect(html).toContain("<title>" + metadata.title + "</title>");
   expect(html).toContain('"@type":"TechArticle"');
   expect(html).not.toContain('"@type": "WebApplication"');
   expect(html).not.toContain("private-reference");
