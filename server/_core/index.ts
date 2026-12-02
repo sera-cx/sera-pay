@@ -12,8 +12,10 @@ import { serveStatic, setupVite } from "./vite";
 import { paymentRouter } from "../payment-routes";
 import { menuRouter } from "../menu-routes";
 import { gatewayRouter } from "../gateway-routes";
+import { featureDemoAccess } from "../feature-demo-access";
+import { integrationDemoRouter } from "../demo/router";
 import { validateRuntimeEnv } from "./env";
-import { getContentSecurityPolicyDirectives, getCorsOrigin } from "./security";
+import { getContentSecurityPolicyDirectives, getCorsOrigin, reportedCspDirectives } from "./security";
 import { assertProductionDatabaseReady } from "../db";
 
 function isPortAvailable(port: number): Promise<boolean> {
@@ -100,7 +102,8 @@ async function startServer() {
     "/api/security/csp-report",
     express.json({ type: ["application/csp-report", "application/reports+json", "application/json"], limit: "32kb" }),
     (req, res) => {
-      console.warn("[Security] CSP report", JSON.stringify(req.body).slice(0, 2000));
+      const directives = reportedCspDirectives(req.body);
+      if (directives.length) console.warn("[Security] CSP report", { directives });
       res.sendStatus(204);
     }
   );
@@ -111,7 +114,9 @@ async function startServer() {
     const isLogoRoute =
       (req.method === "PUT" || req.method === "POST") &&
       (req.path.endsWith("/merchant/settings") || req.path.endsWith("/merchant/profile"));
-    express.json({ limit: isLogoRoute ? "10mb" : "2mb" })(req, res, next);
+    // The demo's branding endpoint accepts a 10 MiB image encoded as base64.
+    const demoLogo = req.method === "PUT" && /^\/api\/integration-demo\/merchant\/branding\/0x[0-9a-f]{40}\/?$/i.test(req.path);
+    express.json({ limit: demoLogo ? "14mb" : isLogoRoute ? "10mb" : "2mb" })(req, res, next);
   });
   app.use(express.urlencoded({ limit: "2mb", extended: true }));
 
@@ -132,6 +137,9 @@ async function startServer() {
   });
 
   // ── Payment API routes under /api/ ────────────────────────────────────────────
+  app.use("/api/integration-demo", integrationDemoRouter, (_req, res) => {
+    res.status(404).json({ error: "Demo API endpoint not found." });
+  });
   app.use("/api", gatewayRouter);
   app.use("/api", paymentRouter);
   app.use("/api", menuRouter);
@@ -146,6 +154,7 @@ async function startServer() {
   );
 
   // ── Static / Vite ─────────────────────────────────────────────────────────────
+  app.use(featureDemoAccess);
   if (process.env.NODE_ENV === "development") {
     await setupVite(app, server);
   } else {

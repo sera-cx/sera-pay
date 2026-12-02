@@ -382,6 +382,7 @@ function drawAdvancedQrCanvas({
   palette,
   imageData,
   logoImage,
+  level,
 }: {
   canvas: HTMLCanvasElement;
   value: string;
@@ -391,14 +392,15 @@ function drawAdvancedQrCanvas({
   palette: AutoQrPalette;
   imageData: ImageData | null;
   logoImage?: HTMLImageElement;
+  level?: "H" | "M" | "L";
 }) {
   const context = canvas.getContext("2d");
   if (!context) return;
   const pixelRatio = Math.max(1, Math.min(3, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1));
   canvas.width = Math.round(size * pixelRatio);
   canvas.height = Math.round(size * pixelRatio);
-  canvas.style.width = `${size}px`;
-  canvas.style.height = `${size}px`;
+  canvas.style.width = level ? "100%" : `${size}px`;
+  canvas.style.height = level ? "100%" : `${size}px`;
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
   context.clearRect(0, 0, size, size);
   context.fillStyle = bgColor;
@@ -406,15 +408,16 @@ function drawAdvancedQrCanvas({
 
   let qr;
   try {
-    qr = QRCodeGenerator.create(value || " ", { errorCorrectionLevel: "H" });
+    qr = QRCodeGenerator.create(value || " ", { errorCorrectionLevel: level ?? "H" });
   } catch {
     return;
   }
 
   const moduleCount = qr.modules.size;
   const quietModules = 4;
-  const moduleSize = size / (moduleCount + quietModules * 2);
-  const offset = quietModules * moduleSize;
+  const layoutSize = moduleCount + quietModules * 2;
+  const moduleSize = level ? Math.max(1, Math.floor(canvas.width / layoutSize)) / pixelRatio : size / layoutSize;
+  const offset = level ? Math.floor((canvas.width - moduleCount * moduleSize * pixelRatio) / 2) / pixelRatio : quietModules * moduleSize;
   const backgroundRgb = parseHexColor(bgColor, { red: 255, green: 255, blue: 255 });
 
   if (logoImage) {
@@ -432,15 +435,16 @@ function drawAdvancedQrCanvas({
       const sampledColor = logoSample.alpha > 0.03 ? logoSample.color : fallbackColor;
       const reserved = Boolean(qr.modules.isReserved(row, col));
       const saturated = rgbSaturation(sampledColor.red, sampledColor.green, sampledColor.blue);
-      const contrasted = ensureQrContrast(sampledColor, backgroundRgb, reserved ? 4.2 : 3.35);
+      const contrasted = ensureQrContrast(sampledColor, backgroundRgb, level ? 6 : reserved ? 4.2 : 3.35);
       const seed = (row * 31 + col * 17) % 13;
       const brandPresence = Math.min(1, logoSample.alpha + saturated * 0.35);
       const baseScale = style === "classic" ? 0.84 : style === "dots" ? 0.7 : style === "classy" ? 0.76 : style === "classy-rounded" ? 0.78 : 0.8;
-      const dotSize = moduleSize * Math.min(0.92, (reserved ? 0.84 : baseScale) + brandPresence * 0.1 + (seed === 0 ? 0.04 : 0));
+      const scale = Math.min(0.92, (reserved ? 0.84 : baseScale) + brandPresence * 0.1 + (seed === 0 ? 0.04 : 0));
+      const dotSize = moduleSize * (level ? 0.94 : scale);
       const x = offset + col * moduleSize + (moduleSize - dotSize) / 2;
       const y = offset + row * moduleSize + (moduleSize - dotSize) / 2;
 
-      context.fillStyle = rgba(contrasted.red, contrasted.green, contrasted.blue, reserved ? 0.98 : 0.91);
+      context.fillStyle = rgba(contrasted.red, contrasted.green, contrasted.blue, level || reserved ? 0.98 : 0.91);
       if (style === "dots") {
         context.beginPath();
         context.arc(x + dotSize / 2, y + dotSize / 2, dotSize / 2, 0, Math.PI * 2);
@@ -553,6 +557,9 @@ export function QRStyled({
   logo,
   mode = "standard",
   className,
+  onDraw,
+  level,
+  title = "Payment QR code",
 }: {
   value: string;
   size?: number;
@@ -562,6 +569,9 @@ export function QRStyled({
   logo?: string;
   mode?: QrMode;
   className?: string;
+  level?: "H" | "M" | "L";
+  onDraw?: (source: Blob | HTMLCanvasElement | null) => void;
+  title?: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -569,34 +579,70 @@ export function QRStyled({
 
   useEffect(() => {
     if (!containerRef.current || advancedMode) return;
-    containerRef.current.innerHTML = "";
-    const qr = new QRCodeStyling(buildQrOptions(value, size, fgColor, bgColor, style, logo, "standard"));
-    qr.append(containerRef.current);
-    const rendered = containerRef.current.firstElementChild as HTMLElement | SVGElement | null;
-    if (rendered instanceof HTMLElement || rendered instanceof SVGElement) {
-      rendered.style.display = "block";
-      rendered.style.width = "100%";
-      rendered.style.height = "100%";
-    }
-    // Add accessible <title> to any SVG <image> elements injected by the library.
-    // SVG <image> does not support the HTML alt attribute; <title> is the SVG equivalent.
-    setTimeout(() => {
-      containerRef.current?.querySelectorAll("image").forEach((el) => {
-        if (!el.querySelector("title")) {
-          const t = document.createElementNS("http://www.w3.org/2000/svg", "title");
-          t.textContent = "Merchant logo";
-          el.prepend(t);
+    const container = containerRef.current;
+    container.replaceChildren();
+    let cancelled = false;
+    let titleTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const options = buildQrOptions(value, size, fgColor, bgColor, style, logo, "standard");
+      if (onDraw) {
+        if (level) options.qrOptions = { ...options.qrOptions, errorCorrectionLevel: level };
+        const qr = QRCodeGenerator.create([{ data: new TextEncoder().encode(value), mode: "byte" }], {
+          errorCorrectionLevel: options.qrOptions?.errorCorrectionLevel,
+        });
+        if (qr.modules.size > 65 && (style === "rounded" || style === "classy-rounded")) {
+          options.dotsOptions = { ...options.dotsOptions, type: style === "rounded" ? "rounded" : "classy" };
         }
-      });
-    }, 50);
-  }, [value, size, fgColor, bgColor, style, logo, advancedMode]);
+        // Shape paths need enough internal coordinates to preserve their rounded corners.
+        const pixels = Math.round(size * (window.devicePixelRatio || 1));
+        const modulePixels = Math.max(1, Math.floor(pixels / (qr.modules.size + 8)));
+        const padding = Math.max(4 * modulePixels, Math.floor((pixels - qr.modules.size * modulePixels) / 2));
+        options.width = options.height = pixels * 8;
+        options.margin = padding * 8;
+        if (options.imageOptions) options.imageOptions.imageSize = 0.16;
+      }
+      const qr = new QRCodeStyling(options);
+      qr.append(container);
+      const rendered = container.firstElementChild as SVGElement | null;
+      if (rendered) {
+        rendered.style.display = "block";
+        rendered.style.width = "100%";
+        rendered.style.height = "100%";
+      }
+      // SVG output is ready only after the library has embedded the logo.
+      const labelImages = () => {
+        container.querySelectorAll("image").forEach((el) => {
+          if (el.querySelector("title")) return;
+          const label = document.createElementNS("http://www.w3.org/2000/svg", "title");
+          label.textContent = "Merchant logo";
+          el.prepend(label);
+        });
+      };
+      if (onDraw) {
+        void qr.getRawData("svg").then((blob) => {
+          if (cancelled) return;
+          labelImages();
+          onDraw(blob instanceof Blob ? blob : null);
+        }).catch(() => { if (!cancelled) onDraw(null); });
+      } else {
+        titleTimer = setTimeout(labelImages, 50);
+      }
+    } catch (error) {
+      if (!onDraw) throw error;
+      onDraw(null);
+    }
+    return () => { cancelled = true; clearTimeout(titleTimer); };
+  }, [value, size, fgColor, bgColor, style, logo, advancedMode, level, onDraw]);
 
   useEffect(() => {
     if (!advancedMode || !canvasRef.current) return;
     let cancelled = false;
     const canvas = canvasRef.current;
-    drawAdvancedQrCanvas({ canvas, value, size, bgColor, style, palette: FALLBACK_AUTO_PALETTE, imageData: null });
-    if (!logo) return () => { cancelled = true; };
+    drawAdvancedQrCanvas({ canvas, value, size, bgColor, style, level, palette: FALLBACK_AUTO_PALETTE, imageData: null });
+    if (!logo) {
+      onDraw?.(canvas);
+      return () => { cancelled = true; };
+    }
     const image = new Image();
     image.crossOrigin = "anonymous";
     image.onload = () => {
@@ -609,14 +655,17 @@ export function QRStyled({
       } catch {
         imageData = null;
       }
-      drawAdvancedQrCanvas({ canvas, value, size, bgColor, style, palette, imageData, logoImage: image });
+      drawAdvancedQrCanvas({ canvas, value, size, bgColor, style, level, palette, imageData, logoImage: image });
+      onDraw?.(canvas);
     };
     image.onerror = () => {
-      if (!cancelled) drawAdvancedQrCanvas({ canvas, value, size, bgColor, style, palette: FALLBACK_AUTO_PALETTE, imageData: null });
+      if (cancelled) return;
+      drawAdvancedQrCanvas({ canvas, value, size, bgColor, style, level, palette: FALLBACK_AUTO_PALETTE, imageData: null });
+      onDraw?.(canvas);
     };
     image.src = logo;
     return () => { cancelled = true; };
-  }, [advancedMode, bgColor, logo, size, style, value]);
+  }, [advancedMode, bgColor, logo, size, style, value, level, onDraw]);
 
   return (
     <div
@@ -632,7 +681,7 @@ export function QRStyled({
         background: advancedMode ? bgColor : "transparent",
       }}
       role="img"
-      aria-label="Payment QR code"
+      aria-label={title}
     >
       {advancedMode ? (
         <canvas ref={canvasRef} style={{ display: "block", width: "100%", height: "100%" }} />

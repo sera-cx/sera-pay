@@ -19,7 +19,7 @@ export function limitDecimalPlaces(value: string, maxDecimals = MAX_PAYMENT_DECI
   if (next.startsWith(".")) next = `0${next}`;
   const [wholeRaw, fractionRaw] = next.split(".");
   const whole = wholeRaw.replace(/^0+(?=\d)/, "") || "0";
-  if (fractionRaw === undefined) return whole;
+  if (fractionRaw === undefined || maxDecimals === 0) return whole;
   return `${whole}.${fractionRaw.slice(0, maxDecimals)}`;
 }
 
@@ -32,5 +32,6 @@ export function normalizeDecimalAmountText(value: string | number | null | undef
 export function formatDecimalAmount(value: string | number, maxDecimals = MAX_PAYMENT_DECIMALS): string {
   const num = typeof value === "number" ? value : Number(String(value).replace(/,/g, ""));
   if (!Number.isFinite(num)) return "";
-  return num.toFixed(maxDecimals).replace(/0+$/, "").replace(/\.$/, "");
+  const fixed = num.toFixed(maxDecimals);
+  return maxDecimals > 0 ? fixed.replace(/0+$/, "").replace(/\.$/, "") : fixed;
 }

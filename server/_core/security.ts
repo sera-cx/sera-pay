@@ -48,8 +48,31 @@ export function getCorsOrigin(req: Request): string | null {
   const origin = req.headers.origin;
   if (typeof origin !== "string") return null;
   if (isOriginAllowed(origin)) return origin;
-  console.warn("[Security] Blocked request from unapproved origin", { origin, path: req.path });
+  console.warn("[Security] Blocked request from unapproved origin");
   return null;
+}
+
+const cspDirectiveNames = new Set([
+  "base-uri", "child-src", "connect-src", "default-src", "font-src", "form-action",
+  "frame-ancestors", "frame-src", "img-src", "media-src", "object-src", "script-src",
+  "script-src-attr", "script-src-elem", "style-src", "style-src-attr", "style-src-elem",
+  "worker-src",
+]);
+
+export function reportedCspDirectives(report: unknown): string[] {
+  // CSP reports can contain full checkout URLs, referrers and script samples.
+  // Only recognized policy directives belong in request logs.
+  const entries: unknown[] = Array.isArray(report) ? report : [report];
+  const directives = new Set<string>();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const body = "csp-report" in entry ? entry["csp-report"] : "body" in entry ? entry.body : null;
+    if (!body || typeof body !== "object") continue;
+    const directive = "effective-directive" in body ? body["effective-directive"]
+      : "effectiveDirective" in body ? body.effectiveDirective : null;
+    if (typeof directive === "string" && cspDirectiveNames.has(directive)) directives.add(directive);
+  }
+  return [...directives];
 }
 
 export function getContentSecurityPolicyDirectives() {

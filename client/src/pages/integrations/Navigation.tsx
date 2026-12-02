@@ -2,10 +2,12 @@ import { Link } from "wouter";
 import { SeraLogo } from "@/components/SeraPayHeader";
 import { widgetGuidePath, widgetNetworks } from "@shared/integration-widget";
 import { catalog, flows, type Flow } from "./catalog";
+import { useDemoNavigation } from "./DemoNavigation";
 import { useWidgetNetwork } from "./WidgetNetwork";
 import "./integrations.css";
 
 export function IntegrationHeader({ flow }: { flow: Flow }) {
+  const demo = useDemoNavigation();
   const { network, selectNetwork } = useWidgetNetwork();
   return (
     <header className="si-guide-header">
@@ -13,7 +15,7 @@ export function IntegrationHeader({ flow }: { flow: Flow }) {
         <a href="/" aria-label="SeraPay homepage"><SeraLogo /></a>
         <nav className="si-nav" aria-label="Integration guides">
           {flows.map(name => (
-            <Link key={name} href={widgetGuidePath(name, network)} aria-current={flow === name ? "page" : undefined}>
+            <Link key={name} href={demo.href(widgetGuidePath(name, network))} aria-current={flow === name ? "page" : undefined}>
               {catalog[name].title}
             </Link>
           ))}

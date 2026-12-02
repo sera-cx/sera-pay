@@ -426,3 +426,22 @@
   .si-guide-header + .si-guide { --si-guide-menu-top: 98px; }
   .si-nav a { padding-inline: 10px; }
 }
+
+.si-guide-demo-link {
+  justify-self: end;
+  gap: 10px;
+  min-height: 48px;
+  padding: 10px 19px;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .si-guide-demo-link {
+    min-height: 44px;
+    gap: 6px;
+    padding-inline: 12px;
+    font-size: 14px;
+  }
+}

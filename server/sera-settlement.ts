@@ -315,3 +315,40 @@ export function validateSeraSettledOrder(
     txHash,
   };
 }
+
+/** Corroborate order totals against every settled fill for this trade. */
+export async function verifySeraSettledFills(
+  summary: Record<string, unknown>,
+  settlement: ValidatedSeraSettlement,
+  readPage: (offset: number, limit: number) => Promise<{ items: unknown[] }>,
+): Promise<boolean> {
+  const count = summary.total_fill_count;
+  if (summary.status !== "settled" || typeof count !== "number" || !Number.isSafeInteger(count)
+    || count < 1 || count !== summary.settled_fill_count || summary.pending_fill_count !== 0) return false;
+  let paid = 0n;
+  let received = 0n;
+  let includesLatest = false;
+  for (let offset = 0; offset < count;) {
+    const limit = Math.min(100, count - offset);
+    const { items } = await readPage(offset, limit);
+    if (!Array.isArray(items) || items.length !== limit) return false;
+    for (const row of items) {
+      const fill = asRecord(row, "fill");
+      const economics = asRecord(fill.settlement_economics, "fill.settlement_economics");
+      if (fill.settlement_status !== "settled" || economics.perspective_order_id !== settlement.tradeId
+        || (fill.maker_order_id !== settlement.tradeId && fill.taker_order_id !== settlement.tradeId)
+        || typeof fill.tx_hash !== "string" || !TRANSACTION_HASH_PATTERN.test(fill.tx_hash)
+        || fill.tx_hash.toLowerCase() === ZERO_TRANSACTION_HASH) return false;
+      includesLatest ||= fill.tx_hash.toLowerCase() === settlement.txHash;
+      const debits = aggregateTokenAmounts(economics.balance_debits, "fill.balance_debits");
+      const credits = aggregateTokenAmounts(economics.balance_credits, "fill.balance_credits");
+      const debit = debits.get(settlement.inputTokenAddress);
+      const credit = credits.get(settlement.outputTokenAddress);
+      if (debits.size !== 1 || !debit || !credit) return false;
+      paid += debit;
+      received += credit;
+    }
+    offset += items.length;
+  }
+  return includesLatest && paid === BigInt(settlement.actualPayRaw) && received === BigInt(settlement.actualReceiveRaw);
+}

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { getReceiptInitial } from "@/lib/receipt-branding";
 
-export function ReceiptMerchantLogo({ name, logo, size = 48 }: { name: string; logo?: string | null; size?: number }) {
+export function ReceiptMerchantLogo({ name, logo, size = 48 }: { name?: string | null; logo?: string | null; size?: number }) {
   const [failedLogo, setFailedLogo] = useState<string | null>(null);
   const showLogo = !!logo && failedLogo !== logo;
   return (
