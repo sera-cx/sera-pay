@@ -8,7 +8,7 @@ import {
   type seraApiKeyGenerationInputSchema,
 } from "../../shared/demo/gateway";
 import type { WidgetNetwork } from "../../shared/integration-widget";
-import type { z } from "zod";
+import { z } from "zod";
 import { callSeraApi, SeraApiError, verifySeraApiCredential } from "./sera-api";
 import { decryptSecret, encryptSecret, isSecretEncryptionReady } from "../secret-vault";
 
@@ -202,34 +202,11 @@ export async function issueWalletClobSession(
       sensitiveRequest: true,
       sensitiveResponse: true,
     });
-  let result: KeyResult;
-  try {
-    result = await create(sessionDurationSeconds).catch(error => {
-      // Older deployments reject duration_seconds during schema validation.
-      if (error instanceof SeraApiError && error.status === 422) return create();
-      throw error;
-    });
-  } catch (error) {
-    if (error instanceof SeraApiError && error.status === 401 && error.detail === "Invalid signature") {
-      res.status(401).json({ code: "WALLET_SIGNATURE_INVALID" });
-      return;
-    }
-    if (error instanceof SeraApiError && error.status === 400 && error.detail === "Signature expired or invalid timestamp") {
-      res.status(400).json({ code: "WALLET_SIGNATURE_EXPIRED" });
-      return;
-    }
-    if (error instanceof SeraApiError && error.status === 409 && typeof error.detail === "string") {
-      if (/^Maximum 10 API keys per wallet\b/i.test(error.detail)) {
-        res.status(409).json({ code: "WALLET_KEY_LIMIT" });
-        return;
-      }
-      if (error.detail === "Signature already used") {
-        res.status(409).json({ code: "WALLET_SIGNATURE_USED" });
-        return;
-      }
-    }
+  const result = await create(sessionDurationSeconds).catch(error => {
+    // Older deployments reject duration_seconds during schema validation.
+    if (error instanceof SeraApiError && error.status === 422) return create();
     throw error;
-  }
+  });
   const key = result.api_key ?? result.apiKey;
   const secret = result.api_secret ?? result.apiSecret;
   setWalletClobSession(
@@ -268,6 +245,45 @@ export function walletSessionResult(req: RequestCookies, network: WidgetNetwork,
 function keyDate(value: unknown) {
   if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return null;
   return new Date(value).toISOString();
+}
+
+export function walletKeyErrorCode(error: unknown) {
+  if (!(error instanceof SeraApiError) || typeof error.detail !== "string") return;
+  if (error.status === 401 && error.detail === "Invalid signature") return "WALLET_SIGNATURE_INVALID";
+  if (error.status === 400 && error.detail === "Signature expired or invalid timestamp") return "WALLET_SIGNATURE_EXPIRED";
+  if (error.status === 409 && error.detail === "Signature already used") return "WALLET_SIGNATURE_USED";
+  if (error.status === 409 && /^Maximum 10 API keys per wallet\b/i.test(error.detail)) return "WALLET_KEY_LIMIT";
+}
+
+const resetReceipt = z.object({
+  status: z.literal("ok"),
+  revoked_api_keys: z.array(walletKeyId),
+  count: z.int().nonnegative(),
+}).refine(({ count, revoked_api_keys }) =>
+  revoked_api_keys.length === count && new Set(revoked_api_keys).size === count
+);
+
+export async function resetWalletClobKeys(
+  req: RequestCookies,
+  res: Response,
+  network: WidgetNetwork,
+  input: { owner: string; action: "revoke_all"; timestamp: number; signature: string; confirmRevokeAll: true },
+) {
+  const { owner, action, timestamp, signature } = input;
+  const response = await callSeraApi<unknown>({
+    baseUrl: clobBase(network), path: "/api-keys/revoke-all", method: "POST",
+    authMode: "eip712", sensitiveRequest: true, sensitiveResponse: true,
+    body: { owner_address: owner, action, timestamp, signature },
+  });
+  const receipt = resetReceipt.safeParse(response);
+  if (!receipt.success) {
+    res.status(502).json({ code: "WALLET_RESET_UNCONFIRMED" });
+    return;
+  }
+  // Even a zero count confirms an existing browser credential was already revoked.
+  // Mark only the cookie generation that accompanied this signed request.
+  invalidateWalletClobSession(req, res, network, owner);
+  res.json({ ownerAddress: owner, network, revokedCount: receipt.data.count });
 }
 
 export async function manageWalletKey(

@@ -13,6 +13,7 @@ type Holdings = ReturnType<typeof useSeraBalances>;
 
 function KeyLimitNotice({ holdings, networkName }: { holdings: Holdings; networkName: string }) {
   const [open, setOpen] = useState(false);
+  const [resetAll, setResetAll] = useState(false);
   const [keys, setKeys] = useState<WalletKeyInfo[]>();
   const [selected, setSelected] = useState<WalletKeyInfo>();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -28,6 +29,11 @@ function KeyLimitNotice({ holdings, networkName }: { holdings: Holdings; network
     setKeys(undefined);
     setSelected(undefined);
   }
+  function openAction(reset: boolean, button: HTMLButtonElement) {
+    trigger.current = button;
+    setResetAll(reset);
+    changeOpen(true);
+  }
   async function signKeyAction() {
     if (signing.current) return;
     signing.current = true;
@@ -36,7 +42,13 @@ function KeyLimitNotice({ holdings, networkName }: { holdings: Holdings; network
     // modal focus trap and inert layer before handing control to any wallet.
     flushSync(() => setWaitingForWallet(true));
     try {
-      if (selected) {
+      if (resetAll) {
+        const saved = await holdings.resetKeys(true);
+        if (view.current === current) {
+          if (saved) changeOpen(false);
+          else setResetAll(false); // Offer a key-list check after an unconfirmed reset.
+        }
+      } else if (selected) {
         if (await holdings.removeKey(selected.id) && view.current === current) changeOpen(false);
       } else {
         const list = await holdings.listKeys();
@@ -52,13 +64,18 @@ function KeyLimitNotice({ holdings, networkName }: { holdings: Holdings; network
   return <>
     <div className="sera-wallet-access" aria-live="polite">
       <div><strong>Wallet access limit on {networkName}</strong>
-        <p>This wallet has 10 access keys. To enable this browser, remove one you no longer use.</p></div>
-      <button type="button" ref={trigger} onClick={() => changeOpen(true)}>Review access keys</button>
+        <p>This wallet has reached the 10-key limit. Remove an unused key or reset all keys for this network.</p></div>
+      <div className="sera-access-recovery-actions">
+        <button type="button" disabled={holdings.enabling} onClick={event => openAction(false, event.currentTarget)}>Review access keys</button>
+        <button type="button" disabled={holdings.enabling} onClick={event => openAction(true, event.currentTarget)}>Reset API keys</button>
+      </div>
     </div>
     {waitingForWallet && createPortal(
       <div className="sera-access-wait">
         <div className="sera-access-wait-card">
-          <strong role="status">Waiting for your wallet on {networkName}…</strong>
+          <strong role="status">{resetAll
+            ? holdings.replacingKeys ? "Step 2 of 2 · Sign to enable this browser" : "Step 1 of 2 · Sign to reset all keys"
+            : `Waiting for your wallet on ${networkName}…`}</strong>
           <button type="button" className="sera-access-later" onClick={() => changeOpen(false)}>Cancel request</button>
         </div>
       </div>, document.body)}
@@ -67,9 +84,10 @@ function KeyLimitNotice({ holdings, networkName }: { holdings: Holdings; network
         event.preventDefault();
         if (!signing.current) trigger.current?.focus();
       }}>
-        <DialogTitle>{selected ? "Remove this access key?" : "Review access keys"}</DialogTitle>
+        <DialogTitle>{resetAll ? "Reset all access keys?" : selected ? "Remove this access key?" : "Review access keys"}</DialogTitle>
         <DialogDescription>
-          {selected ? "Apps and browsers using this key will lose access. Your funds and other keys are unaffected." :
+          {resetAll ? `Your first signature permanently removes every Sera API key for this wallet on ${networkName}. Apps, servers and other browsers using those keys will lose access. A second signature creates a key for this browser. Both signatures are gas-free and leave your funds untouched.` :
+            selected ? "Apps and browsers using this key will lose access. Your funds and other keys are unaffected." :
             keys ? "Choose an unused key to review before removal." : "Sign a gas-free message to view the keys for this wallet. You choose which key to remove."}
         </DialogDescription>
         <div className="sera-access-account"><strong>{networkName}</strong><code>{holdings.owner}</code></div>
@@ -84,8 +102,8 @@ function KeyLimitNotice({ holdings, networkName }: { holdings: Holdings; network
         <div className="sera-access-actions">
           <button className="sera-access-later" type="button" onClick={() => changeOpen(false)}>Keep browsing</button>
           {selected && <button type="button" className="sera-access-later" onClick={() => setSelected(undefined)}>Back to keys</button>}
-          {(selected || !keys) && <button type="button" className="sera-access-sign" disabled={holdings.enabling} onClick={signKeyAction}>
-            {selected ? "Sign to remove key" : "Sign to view keys"}
+          {(resetAll || selected || !keys) && <button type="button" className={resetAll ? "sera-access-reset" : "sera-access-sign"} disabled={holdings.enabling} onClick={signKeyAction}>
+            {resetAll ? "Sign to reset all keys" : selected ? "Sign to remove key" : "Sign to view keys"}
           </button>}
         </div>
       </DialogContent>
@@ -117,7 +135,7 @@ export function WalletBalanceNotice({
       holdings.status !== "unavailable")
   )
     return null;
-  if (holdings.keyLimitReached) return <KeyLimitNotice key={scope} holdings={holdings} networkName={label} />;
+  if (holdings.keyLimitReached || holdings.replacingKeys) return <KeyLimitNotice key={scope} holdings={holdings} networkName={label} />;
   const owner = holdings.owner;
   const needed = holdings.status === "credential-required";
   return (

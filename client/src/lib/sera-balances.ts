@@ -4,7 +4,9 @@ import {
   finishPendingWalletLogout,
   listSeraWalletKeys,
   removeSeraWalletKey,
+  resetSeraWalletAccess,
   WalletKeyLimitError,
+  type WalletAccessRequest,
   type WalletProvider,
 } from "./sera-wallet-access";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -138,6 +140,7 @@ export function useSeraBalances(
   }, [scope]);
 
   const [recoveryNote, setRecoveryNote] = useState({ scope: "", message: "" });
+  const [replacement, setReplacement] = useState<{ scope: string; signal: AbortSignal } | null>(null);
   const limitQueryKey = ["wallet-key-limit", network, owner];
   const limitStorageKey = "serapay:wallet-key-limit:" + scope;
   const limit = useQuery({
@@ -156,7 +159,7 @@ export function useSeraBalances(
     if (limit.data && query.isSuccess && query.data !== null) rememberLimit(false);
   }, [scope, limit.data, query.isSuccess, query.data]);
 
-  async function runAccess<T>(work: (input: Parameters<typeof listSeraWalletKeys>[0]) => Promise<T>): Promise<T | undefined> {
+  async function runAccess<T>(work: (input: WalletAccessRequest) => Promise<T>): Promise<T | undefined> {
     if (!network || !owner || !session.getAccessToken || !session.getWalletProvider || active.current) return;
     const request = new AbortController();
     active.current = request;
@@ -179,22 +182,27 @@ export function useSeraBalances(
     }
   }
 
+  async function refreshBalances(input: WalletAccessRequest) {
+    input.signal.throwIfAborted();
+    // Cancel a balance read started before this session was saved.
+    await client.cancelQueries({ queryKey: ["widget-balances", input.network, input.owner], exact: true });
+    input.signal.throwIfAborted();
+    const refreshed = await query.refetch({ throwOnError: true });
+    input.signal.throwIfAborted();
+    if (refreshed.data === null) {
+      const chain = input.network === "sepolia" ? "Sepolia" : "Ethereum mainnet";
+      throw new Error(`Sera could not use the saved wallet access on ${chain}. Check that this site can store cookies and retry.`);
+    }
+    rememberLimit(false);
+    void client.invalidateQueries({ queryKey: ["/merchant/sera-config"] });
+  }
+
   async function enableAccess() {
     if (keyLimitReached) return;
-    setRecoveryNote({ scope, message: "" });
     await runAccess(async input => {
       await enableSeraWalletAccess(input.network, input.owner, input.provider, input.getAccessToken, input.signal);
-      input.signal.throwIfAborted();
-      // Cancel a balance read started before this session was saved.
-      await client.cancelQueries({ queryKey: ["widget-balances", input.network, input.owner], exact: true });
-      const refreshed = await query.refetch({ throwOnError: true });
-      input.signal.throwIfAborted();
-      if (refreshed.data === null) {
-        const chain = input.network === "sepolia" ? "Sepolia" : "Ethereum mainnet";
-        throw new Error(`Sera could not use the saved wallet access on ${chain}. Check that this site can store cookies and retry.`);
-      }
-      rememberLimit(false);
-      void client.invalidateQueries({ queryKey: ["/merchant/sera-config"] });
+      await refreshBalances(input);
+      setRecoveryNote({ scope, message: "" });
     });
   }
 
@@ -220,6 +228,26 @@ export function useSeraBalances(
     });
   }
 
+  async function resetKeys(confirmRevokeAll: true) {
+    if (!keyLimitReached) return;
+    return runAccess(async input => {
+      try {
+        await resetSeraWalletAccess(input, confirmRevokeAll, count => {
+          setReplacement({ scope, signal: input.signal });
+          setRecoveryNote({ scope, message: count === 0
+            ? "No access keys remained. Enable balances to save a key in this browser."
+            : "Your access keys were reset. Enable balances to finish setting up this browser." });
+          rememberLimit(false);
+        });
+        await refreshBalances(input);
+        setRecoveryNote({ scope, message: "" });
+        return true;
+      } finally {
+        setReplacement(current => current?.signal === input.signal ? null : current);
+      }
+    });
+  }
+
   return {
     balances,
     vaultBalances,
@@ -230,11 +258,14 @@ export function useSeraBalances(
     keyLimitReached,
     listKeys,
     removeKey,
+    resetKeys,
+    replacingKeys: replacement?.scope === scope && !replacement.signal.aborted,
     recoveryNote: recoveryNote.scope === scope ? recoveryNote.message : "",
     cancelKeyReview: () => {
       if (active.current) {
         active.current.abort();
         active.current = null;
+        setReplacement(null);
         setSetup({ scope, pending: false, error: "" });
       }
     },

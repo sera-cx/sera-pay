@@ -106,7 +106,7 @@ export class WalletKeyLimitError extends Error {
   constructor() { super("This wallet has reached the 10-key limit on this network."); }
 }
 
-type WalletAccessRequest = {
+export type WalletAccessRequest = {
   network: WidgetNetwork;
   owner: string;
   provider: WalletProvider;
@@ -114,8 +114,10 @@ type WalletAccessRequest = {
   signal: AbortSignal;
 };
 
-async function walletAccessRequest(input: WalletAccessRequest, action?: string) {
+async function walletAccessRequest(input: WalletAccessRequest, action?: string, confirmRevokeAll?: true) {
   const {network, owner, provider, getAccessToken} = input;
+  if (action === "revoke_all" && confirmRevokeAll !== true)
+    throw new Error("Confirm the reset before removing all access keys.");
   const signal = AbortSignal.any([input.signal, signingSession.signal]);
   await finishPendingWalletLogout();
   signal.throwIfAborted();
@@ -128,10 +130,15 @@ async function walletAccessRequest(input: WalletAccessRequest, action?: string) 
   const response = await fetch(action ? path : path + "?owner_address=" + owner, {
     method: action ? "POST" : "GET", credentials: "same-origin", cache: "no-store",
     headers: { ...(action && { "Content-Type": "application/json" }), Authorization: "Bearer " + accessToken },
-    ...(action && { body: JSON.stringify({ owner, action, ...proof, ...(action === "create" && { label }) }) }),
+    ...(action && { body: JSON.stringify({ owner, action, ...proof, ...(action === "create" && { label }), ...(confirmRevokeAll && {confirmRevokeAll}) }) }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+  }).catch(error => {
+    signal.throwIfAborted();
+    if (action === "revoke_all")
+      throw new Error("The reset could not be confirmed. Review the access keys before trying again.");
+    throw error;
   });
-  if (response.status === 204 && action?.startsWith("revoke_")) return null;
+  if (response.status === 204 && action !== "revoke_all" && action?.startsWith("revoke_")) return null;
   const result = await response.json().catch(() => null);
   if (response.status === 400 && result?.code === "WALLET_SIGNATURE_EXPIRED")
     throw new Error("The wallet access signature expired. Sign a fresh request.");
@@ -159,35 +166,48 @@ async function walletAccessRequest(input: WalletAccessRequest, action?: string) 
   return result;
 }
 
+async function hasBrowserWalletAccess(input: WalletAccessRequest) {
+  const chain = input.network === "sepolia" ? 11155111 : 1;
+  const current = await walletAccessRequest(input);
+  if (current.chainId !== chain || typeof current.config?.walletAccess?.[input.network] !== "boolean")
+    throw new Error("Sera returned an unexpected wallet session.");
+  if (current.config.walletAccess[input.network] || current.cookiesReady === true)
+    return current.config.walletAccess[input.network] as boolean;
+  // The first response sets a probe cookie. The second request must present it.
+  const checked = await walletAccessRequest(input);
+  if (checked.chainId !== chain || typeof checked.config?.walletAccess?.[input.network] !== "boolean" || checked.cookiesReady !== true)
+    throw new Error("Allow cookies for SeraPay in this browser, then try again to save wallet access.");
+  return checked.config.walletAccess[input.network] as boolean;
+}
+
+async function createBrowserWalletAccess(input: WalletAccessRequest) {
+  const issued = await walletAccessRequest(input, "create");
+  const chain = input.network === "sepolia" ? 11155111 : 1;
+  if (issued.chainId !== chain || issued.config?.walletAccess?.[input.network] !== true)
+    throw new Error("Sera could not enable balances for this wallet. Try again.");
+}
+
+async function updateBrowserWalletAccess(input: WalletAccessRequest, work: (input: WalletAccessRequest) => Promise<void>) {
+  const signal = AbortSignal.any([input.signal, signingSession.signal]);
+  const scoped = { ...input, signal };
+  async function update() {
+    signal.throwIfAborted();
+    // Another tab may already have enabled access since this prompt opened.
+    if (!await hasBrowserWalletAccess(scoped)) {
+      signal.throwIfAborted();
+      await work(scoped);
+    }
+  }
+  const locks = globalThis.navigator?.locks;
+  if (locks) await locks.request("serapay:enable:" + input.network + ":" + input.owner.toLowerCase(), { signal }, update);
+  else await update();
+}
+
 export async function enableSeraWalletAccess(
   network: WidgetNetwork, owner: string, provider: WalletProvider,
   getAccessToken: () => Promise<string | null>, signal: AbortSignal,
 ) {
-  const input = {network, owner, provider, getAccessToken, signal: AbortSignal.any([signal, signingSession.signal])};
-  const chain = network === "sepolia" ? 11155111 : 1;
-  async function enable() {
-    input.signal.throwIfAborted();
-    const current = await walletAccessRequest(input);
-    if (current.chainId !== chain || typeof current.config?.walletAccess?.[network] !== "boolean") {
-      throw new Error("Sera returned an unexpected wallet session.");
-    }
-    if (current.config.walletAccess[network]) return;
-    if (current.cookiesReady !== true) {
-      const checked = await walletAccessRequest(input);
-      if (checked.chainId !== chain || typeof checked.config?.walletAccess?.[network] !== "boolean" || checked.cookiesReady !== true) {
-        throw new Error("Allow cookies for SeraPay in this browser, then try again to save wallet access.");
-      }
-      if (checked.config?.walletAccess?.[network] === true) return;
-    }
-    const issued = await walletAccessRequest(input, "create");
-    if (issued.chainId !== chain || issued.config?.walletAccess?.[network] !== true) {
-      throw new Error("Sera could not enable balances for this wallet. Try again.");
-    }
-  }
-  // Another tab may have saved a key while this one was displaying the prompt.
-  const locks = globalThis.navigator?.locks;
-  if (locks) await locks.request("serapay:enable:" + network + ":" + owner.toLowerCase(), { signal: input.signal }, enable);
-  else await enable();
+  await updateBrowserWalletAccess({network, owner, provider, getAccessToken, signal}, createBrowserWalletAccess);
 }
 
 export async function listSeraWalletKeys(input: WalletAccessRequest) {
@@ -197,6 +217,23 @@ export async function listSeraWalletKeys(input: WalletAccessRequest) {
 
 export async function removeSeraWalletKey(input: WalletAccessRequest, id: string) {
   await walletAccessRequest(input, "revoke_" + walletKeyId.parse(id));
+}
+
+export async function resetSeraWalletAccess(
+  input: WalletAccessRequest,
+  confirmRevokeAll: true,
+  onRevoked: (count: number) => void,
+) {
+  if (confirmRevokeAll !== true)
+    throw new Error("Confirm the reset before removing all access keys.");
+  await updateBrowserWalletAccess(input, async scoped => {
+    const result = await walletAccessRequest(scoped, "revoke_all", confirmRevokeAll);
+    if (!Number.isSafeInteger(result.revokedCount) || result.revokedCount < 0)
+      throw new Error("Could not confirm the reset. Review the access keys before trying again.");
+    scoped.signal.throwIfAborted();
+    onRevoked(result.revokedCount);
+    await createBrowserWalletAccess(scoped);
+  });
 }
 
 const pendingLogoutKey = "serapay:pending-wallet-session-logout";

@@ -400,6 +400,71 @@ describe("integration widget routes", () => {
     expect(upstream).toHaveBeenCalledTimes(3);
   });
 
+  it.each(["sepolia", "live"] as const)("requires explicit signed confirmation to reset keys on %s and isolates the revoked session", async network => {
+    const { owner, anotherWallet, upstream, token, browser, post, sessionInput } = routes;
+    const path = "/" + network + "/wallet-session";
+    const base = network === "sepolia" ? "https://api.testnet.sera.cx/api/v1" : "https://api.sera.cx/api/v1";
+    const other = network === "sepolia" ? "live" : "sepolia";
+    const reset = { ...sessionInput, action: "revoke_all", confirmRevokeAll: true };
+    for (const fields of [{ confirmRevokeAll: false }, { confirmRevokeAll: "true" }, { api_key: "key" }]) {
+      expect((await post(path, { ...reset, ...fields }, token)).status).toBe(400);
+    }
+    expect((await post(path, reset)).status).toBe(401);
+    expect((await post(path, { ...reset, owner: anotherWallet }, token)).status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+
+    const seal = (on: typeof network, address: string, key: string) => {
+      const cookie = vi.fn();
+      setWalletClobSession({ cookie } as unknown as express.Response, on, address, key + ":secret");
+      const [name, value] = cookie.mock.calls[0];
+      return name + "=" + encodeURIComponent(value);
+    };
+    const oldCookie = seal(network, owner, "old-key");
+    const otherNetwork = seal(other, owner, "other-network");
+    const otherOwner = seal(network, anotherWallet, "another-owner");
+    const newerCookie = seal(network, owner, "newer-key");
+    browser.cookie = [oldCookie, otherNetwork, otherOwner].join("; ");
+
+    upstream.mockResolvedValueOnce(Response.json({ detail: "Signature already used" }, { status: 409 }));
+    const replay = await post(path, reset, token);
+    expect(replay.status).toBe(409);
+    expect(await replay.json()).toEqual({ code: "WALLET_SIGNATURE_USED" });
+    expect(replay.headers.get("set-cookie")).toBeNull();
+    for (const receipt of [
+      { status: "failed", revoked_api_keys: [], count: 0 },
+      { status: "ok", count: 0 },
+      { status: "ok", revoked_api_keys: [], count: 1 },
+      { status: "ok", revoked_api_keys: ["old-key", "old-key"], count: 2 },
+    ]) {
+      upstream.mockResolvedValueOnce(Response.json(receipt));
+      const uncertain = await post(path, reset, token);
+      expect(uncertain.status).toBe(502);
+      expect(await uncertain.json()).toEqual({ code: "WALLET_RESET_UNCONFIRMED" });
+      expect(uncertain.headers.get("set-cookie")).toBeNull();
+    }
+    for (const ids of [[], ["old-key", "tablet-key"]]) {
+      upstream.mockResolvedValueOnce(Response.json({ status: "ok", revoked_api_keys: ids, count: ids.length, debug: "private" }));
+      const success = await post(path, reset, token);
+      expect(success.status).toBe(200);
+      expect(await success.json()).toEqual({ ownerAddress: owner, network, revokedCount: ids.length });
+      expect(success.headers.get("cache-control")).toContain("no-store");
+      const marker = success.headers.get("set-cookie")!.split(";")[0];
+      const req = { headers: { cookie: [browser.cookie, marker].join("; ") } };
+      expect(readWalletClobSession(req, network, owner)).toBeUndefined();
+      expect(readWalletClobSession(req, other, owner)?.credential).toBe("other-network:secret");
+      expect(readWalletClobSession(req, network, anotherWallet)?.credential).toBe("another-owner:secret");
+      expect(readWalletClobSession({ headers: { cookie: newerCookie + "; " + marker } }, network, owner)?.credential)
+        .toBe("newer-key:secret");
+      const [url, init] = upstream.mock.calls.at(-1)!;
+      expect(url).toBe(base + "/api-keys/revoke-all");
+      expect(init.method).toBe("POST");
+      expect(new Headers(init.headers).has("Authorization")).toBe(false);
+      expect(JSON.parse(String(init.body))).toEqual({
+        owner_address: owner, action: "revoke_all", signature: reset.signature, timestamp: reset.timestamp,
+      });
+    }
+  });
+
   it("scopes wallet access to its owner and network and forwards balances with the sealed credential", async () => {
     const {
       owner, anotherWallet, baseCoin, transfer, upstream, token, browser,

@@ -1,7 +1,7 @@
 import { Code, CodeToggle } from "../swap-guide/components/ui";
 import type { Flow } from "./catalog";
 import { WALLET_SIGNING, WALLET_BACKEND_SETUP, WALLET_CONTEXT, WALLET_SESSION, WALLET_BALANCES } from "./guides/shared";
-import { flowAccess, keyConflictGuidance } from "./guides/access";
+import { flowAccess, keyLimitRecovery } from "./guides/access";
 
 export function WalletSigningGuide({ flow }: { flow: Flow }) {
   const access = flowAccess[flow];
@@ -20,9 +20,15 @@ export function WalletSigningGuide({ flow }: { flow: Flow }) {
         <li><strong>Read the balance.</strong> The browser sends its session cookie to your backend. Your backend calls <code>GET /balances</code> with the lowercase owner address and <code>Authorization: Bearer api_key:api_secret</code>.</li>
       </ol>
       <p>“Keep browsing” or a declined signature leaves wallet access off. Sepolia and Live each keep a separate key for this wallet in the same browser. On a switch or reload, try the saved key for the selected network first. Before creating a key, confirm the browser can keep your session cookie. If cookies are blocked, explain how to enable them before asking for a signature. If the signature times out or the key expires or is revoked, fetch fresh Sera time and offer to sign again. Clear the wallet cookies on logout.</p>
-      <details className="si-guide-notes">
-        <summary>Key limit or a signature already used</summary>
-        <p>{keyConflictGuidance}</p>
+      <details id="api-key-limit" className="si-guide-notes">
+        <summary>At the 10-key limit? Reset or remove a key</summary>
+        <p>{keyLimitRecovery.limit}</p>
+        <ol className="si-guide-rules" style={{ listStyle: "decimal" }}>
+          <li>{keyLimitRecovery.reset}</li>
+          <li>{keyLimitRecovery.replace}</li>
+        </ol>
+        <p>{keyLimitRecovery.single}</p>
+        <p>{keyLimitRecovery.conflict}</p>
       </details>
       <p>Start on Sepolia. The example binds the signing domain, API host and cookie to the same network. Serve the public signing context through your own backend so the wallet can fetch it from your website’s origin. Your app also supplies two authenticated routes, <code>POST /wallet/:network/session</code> and <code>GET /wallet/:network/balances</code>. Use your existing login for either a social embedded wallet or a connected external wallet. If your server already has an encrypted HttpOnly session, you can keep the wallet credential there with the same owner, network and expiry checks.</p>
       <CodeToggle label="Show wallet signing example">

@@ -23,6 +23,8 @@ import {
   replyWalletSessionStatus,
   manageWalletKey,
   readWalletClobCredential,
+  resetWalletClobKeys,
+  walletKeyErrorCode,
 } from "./clob-wallet-session";
 import { serializeSeraQuoteError } from "./sera-swap-quote";
 import { seraRouteErrorResponse } from "./sera-error-response";
@@ -125,8 +127,11 @@ const walletSessionInput = seraApiKeyGenerationInputSchema.pick({
 const manageKeyInput = walletSessionInput.omit({ label: true }).extend({
   action: z.union([z.literal("list"), z.string().regex(/^revoke_(?!all$)[A-Za-z0-9_-]{1,93}$/)]),
 });
+const resetKeysInput = walletSessionInput.omit({ label: true }).extend({
+  action: z.literal("revoke_all"), confirmRevokeAll: z.literal(true),
+});
 
-const walletActionInput = z.union([walletSessionInput, manageKeyInput]);
+const walletActionInput = z.union([walletSessionInput, manageKeyInput, resetKeysInput]);
 
 const invoiceLimit = rateLimit({
   windowMs: 60_000, limit: 20, standardHeaders: true, legacyHeaders: false,
@@ -201,6 +206,8 @@ integrationWidgetRouter.all("/:network/wallet-session", async (req, res) => {
       replyWalletSessionStatus(req, res, network.data, owner);
     } else if ("label" in data) {
       await issueWalletClobSession(req, res, network.data, data);
+    } else if ("confirmRevokeAll" in data) {
+      await resetWalletClobKeys(req, res, network.data, data);
     } else {
       const keys = await manageWalletKey(network.data, data);
       if (keys) res.json({ ownerAddress: owner, network: network.data, keys });
@@ -208,7 +215,8 @@ integrationWidgetRouter.all("/:network/wallet-session", async (req, res) => {
     }
   } catch (error) {
     const response = seraRouteErrorResponse(error);
-    res.status(response.status).json(response.body);
+    const code = walletKeyErrorCode(error);
+    res.status(response.status).json(code ? { code } : response.body);
   }
 });
 

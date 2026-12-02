@@ -134,6 +134,10 @@ describe.each(widgetFlows)("%s guide entry", (flow) => {
       expect(prompt).toContain("11155111");
       for (const target of [prompt, signing?.[1]]) {
         expect(target).toContain("10 active API keys");
+        expect(target).toContain("two gas-free signatures");
+        expect(target).toContain("action=revoke_all");
+        expect(target).toContain("POST /api-keys/revoke-all");
+        expect(target).toContain("retry only creation");
         expect(target).toContain("Never revoke a key automatically");
         expect(target).toContain("fresh signature");
       }

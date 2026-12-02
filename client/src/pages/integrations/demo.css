@@ -1064,6 +1064,7 @@
 }
 .sera-wallet-access button:disabled { opacity: .6; cursor: wait; }
 .sera-wallet-access button:hover { background: #e5f4ea; }
+.sera-access-recovery-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
 
 .sera-access-dialog {
   max-width: min(25rem, calc(100vw - 2rem));
@@ -1123,6 +1124,8 @@
 .sera-access-actions .sera-access-later:hover { border-color: #648576; background: #f2f7f4; }
 .sera-access-sign { background: #006b48; color: white; }
 .sera-access-sign:hover { background: #00583b; }
+.sera-access-reset { background: #993427; color: white; }
+.sera-access-reset:hover { background: #812a20; }
 .sera-access-actions button:focus-visible {
   outline: 2px solid #167951;
   outline-offset: 2px;

@@ -3,6 +3,7 @@ import {
   enableSeraWalletAccess,
   listSeraWalletKeys,
   removeSeraWalletKey,
+  resetSeraWalletAccess,
   WalletKeyLimitError,
 } from "../../client/src/lib/sera-wallet-access";
 import type { WidgetNetwork } from "../../shared/integration-widget";
@@ -12,11 +13,12 @@ const contract = "0x" + "66".repeat(20);
 const key = "sera_example_key";
 afterEach(() => vi.unstubAllGlobals());
 
-function fixture(network: WidgetNetwork) {
+function fixture(network: WidgetNetwork, resetReply?: () => Response) {
   const chain = network === "sepolia" ? 11155111 : 1;
   let enabled = false;
   let capped = false;
   let cookiesReady = true;
+  let rejectedAction: string | undefined;
   const signed: string[] = [];
   const submitted: string[] = [];
   const typedNetworks: number[] = [];
@@ -29,6 +31,10 @@ function fixture(network: WidgetNetwork) {
           const typed = JSON.parse(params![1]);
           signed.push(typed.message.action);
           typedNetworks.push(typed.domain.chainId);
+          if (typed.message.action === rejectedAction) {
+            rejectedAction = undefined;
+            throw { code: 4001 };
+          }
           return "0x1234";
         }
         throw new Error("Unexpected wallet request");
@@ -66,6 +72,15 @@ function fixture(network: WidgetNetwork) {
     if (init.method === "GET") return Response.json(session());
     const body = JSON.parse(String(init.body));
     submitted.push(body.action);
+    if (body.action === "revoke_all") {
+      expect(body.confirmRevokeAll).toBe(true);
+      expect(body.owner).toBe(owner);
+      const revokedCount = capped ? 10 : 0;
+      capped = false;
+      enabled = false;
+      return resetReply ? resetReply() : Response.json({ network, ownerAddress: owner, revokedCount });
+    }
+    expect(body).not.toHaveProperty("confirmRevokeAll");
     if (body.action === "create") {
       if (capped)
         return Response.json({ code: "WALLET_KEY_LIMIT" }, { status: 409 });
@@ -108,6 +123,7 @@ function fixture(network: WidgetNetwork) {
     provider,
     input,
     enable,
+    rejectSignature: (action: string) => { rejectedAction = action; },
     blockCookies: () => {
       cookiesReady = false;
     },
@@ -183,5 +199,86 @@ describe.each(["sepolia", "live"] as const)("%s wallet access", (network) => {
       "Wallet access was canceled",
     );
     expect(submitted).toEqual(["create", "list", "revoke_" + key]);
+  });
+
+  it.each([0, 10])("resets %i keys with confirmation and separately signs to enable this browser", async count => {
+    const f = fixture(network);
+    if (count) f.setCapped();
+    const onRevoked = vi.fn(() => expect(f.submitted).toEqual(["revoke_all"]));
+    await resetSeraWalletAccess(f.input, true, onRevoked);
+    expect(onRevoked).toHaveBeenCalledWith(count);
+    expect(f.signed).toEqual(["revoke_all", "create"]);
+    expect(f.submitted).toEqual(f.signed);
+    expect(f.typedNetworks).toEqual([f.chain, f.chain]);
+    await f.enable();
+    expect(f.signed).toEqual(["revoke_all", "create"]);
+  });
+
+  it("keeps the existing keys when confirmation is missing or the first signature is declined", async () => {
+    const f = fixture(network);
+    const onRevoked = vi.fn();
+    await expect(resetSeraWalletAccess(f.input, false as true, onRevoked)).rejects.toThrow("Confirm");
+    expect(f.signed).toEqual([]);
+    f.rejectSignature("revoke_all");
+    await expect(resetSeraWalletAccess(f.input, true, onRevoked)).rejects.toThrow("canceled");
+    expect(onRevoked).not.toHaveBeenCalled();
+    expect(f.signed).toEqual(["revoke_all"]);
+    expect(f.submitted).toEqual([]);
+  });
+
+  it("checks cookie storage and login before asking to revoke any key", async () => {
+    const f = fixture(network);
+    f.blockCookies();
+    await expect(resetSeraWalletAccess(f.input, true, vi.fn())).rejects.toThrow("Allow cookies");
+    await expect(resetSeraWalletAccess({ ...f.input, getAccessToken: async () => null }, true, vi.fn())).rejects.toThrow("session expired");
+    expect(f.signed).toEqual([]);
+    expect(f.submitted).toEqual([]);
+  });
+
+  it("keeps all keys if another tab already enabled this browser while the reset dialog was open", async () => {
+    const f = fixture(network);
+    await f.enable();
+    const onRevoked = vi.fn();
+    await resetSeraWalletAccess(f.input, true, onRevoked);
+    expect(onRevoked).not.toHaveBeenCalled();
+    expect(f.signed).toEqual(["create"]);
+    expect(f.submitted).toEqual(["create"]);
+  });
+
+  it("can finish setup after declining the replacement without revoking again", async () => {
+    const f = fixture(network);
+    f.setCapped();
+    f.rejectSignature("create");
+    const onRevoked = vi.fn();
+    await expect(resetSeraWalletAccess(f.input, true, onRevoked)).rejects.toThrow("canceled");
+    expect(onRevoked).toHaveBeenCalledWith(10);
+    expect(f.submitted).toEqual(["revoke_all"]);
+    await f.enable();
+    expect(f.signed).toEqual(["revoke_all", "create", "create"]);
+    expect(f.submitted).toEqual(["revoke_all", "create"]);
+  });
+
+  it("stops between signatures when the wallet or network changes", async () => {
+    const f = fixture(network);
+    const controller = new AbortController();
+    await expect(resetSeraWalletAccess({ ...f.input, signal: controller.signal }, true, () => controller.abort())).rejects.toThrow();
+    expect(f.signed).toEqual(["revoke_all"]);
+    expect(f.submitted).toEqual(["revoke_all"]);
+  });
+
+  it.each(["missing count", "wrong owner", "wrong network", "network error"])("does not issue or revoke again after a reset with %s", async failure => {
+    const f = fixture(network, () => {
+      if (failure === "network error") throw new Error("fetch failed");
+      return Response.json({ network, ownerAddress: owner, revokedCount: 10,
+        ...(failure === "missing count" && { revokedCount: undefined }),
+        ...(failure === "wrong owner" && { ownerAddress: contract }),
+        ...(failure === "wrong network" && { network: "another-network" }),
+      });
+    });
+    const onRevoked = vi.fn();
+    await expect(resetSeraWalletAccess(f.input, true, onRevoked)).rejects.toThrow(/review/i);
+    expect(onRevoked).not.toHaveBeenCalled();
+    expect(f.signed).toEqual(["revoke_all"]);
+    expect(f.submitted).toEqual(["revoke_all"]);
   });
 });

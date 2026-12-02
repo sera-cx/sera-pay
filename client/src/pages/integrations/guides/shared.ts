@@ -154,7 +154,7 @@ async function enableIfNeeded() {
   if (!opened.ok) {
     const problem = await opened.json().catch(() => null);
     if (problem?.code === "key_limit")
-      throw Object.assign(new Error("Use a browser already enabled for this wallet and network, or review your active Sera keys."), { code: "key_limit" });
+      throw Object.assign(new Error("Use a browser already enabled for this wallet and network, reset all its keys, or remove one unused key."), { code: "key_limit" });
     if (problem?.code === "signature_used")
       throw new Error("This signature was already used. Choose Enable again to sign a fresh message.");
     throw new Error("Wallet access was not enabled");
