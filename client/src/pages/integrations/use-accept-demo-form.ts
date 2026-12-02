@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import type { WidgetNetwork } from "@shared/integration-widget";
 import type { LinkExpiry } from "@/lib/payment-link-expiry";
-import { convertedAmount, usePaymentRate } from "./AcceptFields";
+import type { PaymentEstimate } from "./checkout/currencyCalculator";
+import { usePaymentRate } from "./AcceptFields";
 import {
   isAcceptAmountDraft,
   writeAcceptParams,
@@ -64,7 +65,7 @@ function pricedForm(
   form: AcceptUrlForm,
   receive: WidgetToken,
   pay: WidgetToken | undefined,
-  rate?: number,
+  estimate?: PaymentEstimate,
 ): AcceptUrlForm {
   if (!pay || pay.address === receive.address) {
     return {
@@ -76,16 +77,12 @@ function pricedForm(
   if (form.amountSide === "pay") {
     return {
       ...form,
-      receiveAmount: rate
-        ? convertedAmount(form.payAmount, 1 / rate, receive.decimals)
-        : "",
+      receiveAmount: estimate?.receiveAmount ?? "",
     };
   }
   return {
     ...form,
-    payAmount: rate
-      ? convertedAmount(form.receiveAmount, rate, pay.decimals)
-      : "",
+    payAmount: estimate?.maximumPayAmount ?? "",
   };
 }
 
@@ -116,8 +113,8 @@ export function useAcceptDemoForm(
     tokens.find((token) => token.address === source.receiveToken) ?? tokens[0];
   const pay = tokens.find((token) => token.address === source.payToken);
   const enteredAmount = source.amountSide === "pay" ? source.payAmount : source.receiveAmount;
-  const rate = usePaymentRate(network, receive, pay, enteredAmount);
-  const price = !rate.isError ? rate.data?.rate : undefined;
+  const rate = usePaymentRate(network, receive, pay, source.amountSide, enteredAmount);
+  const price = !rate.isError ? rate.data : undefined;
   const form = pricedForm(source, receive, pay, price);
   let amountIssue: string | undefined;
   if (enteredAmount && !(Number(enteredAmount) > 0)) {
@@ -129,7 +126,7 @@ export function useAcceptDemoForm(
 
   // Reprice the other side when Sera responds. Opening a bare demo keeps its clean URL.
   useEffect(() => {
-    if (!shared || search === undefined || !price) return;
+    if (!shared || search === undefined || (!price && !rate.isError)) return;
     if (
       form.receiveAmount === shared.receiveAmount &&
       form.payAmount === shared.payAmount
@@ -139,7 +136,7 @@ export function useAcceptDemoForm(
       search,
       writeAcceptParams(new URLSearchParams(search), network, tokens, form),
     );
-  }, [shared, search, network, tokens, price, form]);
+  }, [shared, search, network, tokens, price, form, rate.isError]);
 
   function update(patch: Partial<AcceptUrlForm>) {
     const next = { ...form, ...patch };
@@ -153,11 +150,13 @@ export function useAcceptDemoForm(
     const samePair =
       nextReceive.address === receive.address &&
       nextPay?.address === pay?.address;
+    const sameAmount = next.amountSide === source.amountSide &&
+      (next.amountSide === "pay" ? next.payAmount : next.receiveAmount) === enteredAmount;
     const values = pricedForm(
       next,
       nextReceive,
       nextPay,
-      samePair ? price : undefined,
+      samePair && sameAmount ? price : undefined,
     );
     if (search === undefined) setLocal(values);
     else

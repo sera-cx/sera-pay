@@ -177,6 +177,49 @@ describe("integration widget routes", () => {
     return routes.close;
   });
 
+  it("prices each edited side only against the customer's forward book on each network", async () => {
+    const { post, upstream, baseCoin, quoteCoin } = routes;
+    const fallback = upstream.getMockImplementation()!;
+    const now = Math.floor(Date.now() / 1000);
+    const quoteInputs: Array<{ from_token: string; to_token: string; gas_mode: string; from_amount: string }> = [];
+    upstream.mockImplementation(async (url, init) => {
+      if (url.endsWith("/system/time")) return Response.json({ timestamp: now });
+      if (!url.endsWith("/swap/quote")) return fallback(url, init);
+      const input = JSON.parse(String(init.body));
+      quoteInputs.push(input);
+      if (input.from_token !== baseCoin)
+        return Response.json({ detail: { code: "no_liquidity", message: "No liquidity" } }, { status: 400 });
+      const units = BigInt(input.from_amount);
+      const cost = input.gas_mode === "pay_more" ? units + 100000n : units;
+      const output = units * 10n ** 12n;
+      return Response.json({
+        uuid: crypto.randomUUID(), expires_at: now + 90,
+        route_params: { taker: input.owner_address, recipient: input.recipient, inputToken: input.from_token,
+          outputToken: input.to_token, maxInputAmount: cost.toString(), minOutputAmount: output.toString(),
+          initialDepositAmount: "0", uuid: "12345", deadline: input.expiration },
+        fee_breakdown: { gas_cost_usd: "0.1", gas_cost_from_token: "0.1" },
+      });
+    });
+    for (const chainId of [11155111, 1]) {
+      for (const side of ["pay", "receive"]) {
+        quoteInputs.length = 0;
+        const request = { chainId, side, amount: "100", payCoin: "XSGD", receiveCoin: "USDC" };
+        const unavailable = await post("/payment/estimate", request);
+        expect(unavailable.status).toBe(409);
+        expect(await unavailable.json()).toMatchObject({ errorCode: "no_liquidity" });
+        expect(quoteInputs.every(q => q.from_token === quoteCoin && q.to_token === baseCoin)).toBe(true);
+        quoteInputs.length = 0;
+        const available = await post("/payment/estimate", { ...request, payCoin: "USDC", receiveCoin: "XSGD" });
+        const result = await available.json();
+        expect(available.status, JSON.stringify(result)).toBe(200);
+        expect(result).toEqual({ payAmount: "100", receiveAmount: "100", maximumPayAmount: side === "pay" ? "100" : "100.1" });
+        expect(quoteInputs.at(-1)).toMatchObject({ from_amount: "100000000", from_token: baseCoin,
+          to_token: quoteCoin, gas_mode: side === "pay" ? "receive_less" : "pay_more" });
+      }
+    }
+    expect((await post("/payment/estimate", { chainId: 1, side: "pay", amount: "", payCoin: "USDC", receiveCoin: "XSGD" })).status).toBe(400);
+  });
+
   it("persists wallet-owned merchant branding and exposes only saved public fields", async () => {
     const { owner, anotherWallet, token, localFetch, endpoint } = routes;
     const branding = (wallet: string, bearer?: string, fields?: object) =>
@@ -227,7 +270,12 @@ describe("integration widget routes", () => {
   it("reports unavailable profile storage when the configured database cannot be used", async () => {
     vi.stubEnv("DATABASE_URL", "invalid-database-url");
     const { owner, token, endpoint, localFetch } = routes;
-    const response = await localFetch(endpoint + "/merchant/branding/" + owner, {
+    const path = endpoint + "/merchant/branding/" + owner;
+    expect((await localFetch(path)).status).toBe(401);
+    const read = await localFetch(path, { headers: { Authorization: "Bearer " + token } });
+    expect(read.status).toBe(503);
+    expect(await read.json()).toMatchObject({ errorCode: "DEMO_STORAGE_UNAVAILABLE" });
+    const response = await localFetch(path, {
       method: "PUT", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify({ name: "Unsaved store" }),
     });
@@ -301,6 +349,55 @@ describe("integration widget routes", () => {
         receiveCoin: "USDC", receiveToken: { address: baseCoin, decimals: 6 }, payCoin: preset.payCoin, payToken: preset.token,
       });
     }
+  });
+
+  it.each(["sepolia", "live"] as const)("restores the %s browser session and manages only the expressly selected key", async network => {
+    const { owner, anotherWallet, upstream, token, browser, localFetch, endpoint, post, sessionInput } = routes;
+    const path = "/" + network + "/wallet-session";
+    const inspect = (address: string, bearer?: string, route = path) => localFetch(endpoint + route + "?owner_address=" + address, {
+      headers: { ...(bearer && { Authorization: "Bearer " + bearer }), Cookie: browser.cookie },
+    });
+    const base = network === "live" ? "https://api.sera.cx/api/v1" : "https://api.testnet.sera.cx/api/v1";
+    const list = { ...sessionInput, action: "list" };
+    const id = "sera_example_public_id";
+    expect((await inspect(owner)).status).toBe(401);
+    expect((await inspect(anotherWallet, token)).status).toBe(403);
+    const firstCheck = await inspect(owner, token);
+    expect(await firstCheck.json()).toMatchObject({ cookiesReady: false, config: { walletAccess: { [network]: false } } });
+    browser.cookie = firstCheck.headers.get("set-cookie")!.split(";")[0];
+    expect((await (await inspect(owner, token)).json()).cookiesReady).toBe(true);
+    for (const action of ["revoke_all", "revoke_", "revoke_some/id"]) {
+      expect((await post(path, { ...sessionInput, action }, token)).status).toBe(400);
+    }
+    expect((await post(path, list)).status).toBe(401);
+    expect((await post(path, { ...list, owner: anotherWallet }, token)).status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+    upstream.mockResolvedValueOnce(Response.json({ keys: [{ api_key: id, api_secret: "never-send", owner_address: owner,
+      label: "Tablet", create_time: "2026-01-01T00:00:00Z", last_used_at: "2026-06-01T04:30:00Z" }] }));
+    const listed = await post(path, list, token);
+    expect(await listed.json()).toEqual({ network, ownerAddress: owner, keys: [{ id, label: "Tablet",
+      createdAt: "2026-01-01T00:00:00.000Z", lastUsedAt: "2026-06-01T04:30:00.000Z" }] });
+    expect(listed.headers.get("cache-control")).toContain("no-store");
+    expect(upstream.mock.calls.at(-1)![0]).toBe(base + "/api-keys/list");
+    const remove = { ...list, action: "revoke_" + id };
+    expect((await post(path, { ...remove, api_key: "another" }, token)).status).toBe(400);
+    upstream.mockResolvedValueOnce(Response.json({ status: "revoked" }));
+    expect((await post(path, remove, token)).status).toBe(204);
+    const [url, submitted] = upstream.mock.calls.at(-1)!;
+    expect(url).toBe(base + "/api-keys/revoke");
+    expect(JSON.parse(String(submitted.body))).toEqual({ owner_address: owner, api_key: id,
+      action: remove.action, signature: remove.signature, timestamp: remove.timestamp });
+    expect(upstream).toHaveBeenCalledTimes(2);
+    upstream.mockResolvedValueOnce(Response.json({ api_key: "owned-key", api_secret: "local-secret" }));
+    const created = await post(path, sessionInput, token);
+    expect(created.status).toBe(201);
+    browser.cookie = created.headers.get("set-cookie")!.split(";")[0];
+    const restored = await inspect(owner, token);
+    expect(await restored.json()).toMatchObject({ ownerAddress: owner, network, config: { walletAccess: { [network]: true } } });
+    const other = network === "live" ? "sepolia" : "live";
+    expect((await (await inspect(owner, token, "/" + other + "/wallet-session")).json()).config.walletAccess[other]).toBe(false);
+    expect((await post(path, sessionInput, token)).status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(3);
   });
 
   it("scopes wallet access to its owner and network and forwards balances with the sealed credential", async () => {

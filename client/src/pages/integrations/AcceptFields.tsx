@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
 import {
@@ -5,7 +6,7 @@ import {
   expiryLabels,
   type LinkExpiry,
 } from "@/lib/payment-link-expiry";
-import { getCurrencyRate } from "@/pages/integrations/checkout/currencyCalculator";
+import { getPaymentEstimate } from "@/pages/integrations/checkout/currencyCalculator";
 import type { WidgetNetwork } from "@shared/integration-widget";
 import { widgetNetworkConfig, type WidgetToken } from "./widget-api";
 
@@ -13,35 +14,21 @@ export function usePaymentRate(
   network: WidgetNetwork,
   receive: WidgetToken,
   pay: WidgetToken | undefined,
-  enteredAmount: string,
+  side: "pay" | "receive", enteredAmount: string,
 ) {
+  const amount = enteredAmount.replace(/^\./, "0.").replace(/\.$/, "");
+  const [debounced, setDebounced] = useState(amount);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(amount), 300);
+    return () => clearTimeout(timer);
+  }, [amount]);
   return useQuery({
-    queryKey: ["accept-payment-rate", network, receive.address, pay?.address],
-    enabled: !!pay && pay.address !== receive.address && Number(enteredAmount) > 0,
-    queryFn: () =>
-      getCurrencyRate(
-        receive.symbol,
-        pay!.symbol,
-        widgetNetworkConfig[network].chainId,
-      ),
-    staleTime: 30_000,
+    queryKey: ["accept-payment-estimate", network, receive.address, pay?.address, side, amount],
+    enabled: Boolean(pay && pay.address !== receive.address && Number(amount) > 0 && amount === debounced),
+    queryFn: ({ signal }) => getPaymentEstimate(pay!.symbol, receive.symbol, side, amount, widgetNetworkConfig[network].chainId, signal),
+    staleTime: 10_000,
     retry: false,
   });
-}
-
-export function convertedAmount(
-  input: string,
-  multiplier: number,
-  decimals: number,
-) {
-  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(input)) return "";
-  const value = Number(input) * multiplier;
-  if (!Number.isFinite(value) || value <= 0 || value > Number.MAX_SAFE_INTEGER)
-    return "";
-  const [whole, fraction] = value.toFixed(Math.min(6, decimals)).split(".");
-  const trimmed = fraction?.replace(/0+$/, "");
-  const result = trimmed ? whole + "." + trimmed : whole;
-  return result === "0" ? "" : result;
 }
 
 export function AcceptLinkOptions({

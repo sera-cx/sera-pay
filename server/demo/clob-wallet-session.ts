@@ -1,3 +1,4 @@
+import { walletKeyId, type WalletKeyInfo } from "../../shared/demo/wallet-access";
 import { createHash } from "node:crypto";
 import { parse } from "cookie";
 import type { Request, Response } from "express";
@@ -178,15 +179,11 @@ export async function issueWalletClobSession(
   > & { label?: string },
 ) {
   res.setHeader("Cache-Control", "private, no-store");
-  if (!isSecretEncryptionReady()) {
-    res
-      .status(503)
-      .json({
-        error: "Wallet access is unavailable on this instance.",
-        errorCode: "invalid_config",
-      });
+  if (readWalletClobSession(req, network, input.owner)) {
+    res.json(walletSessionResult(req, network, input.owner));
     return;
   }
+  if (!walletSessionStorageReady(res)) return;
   const baseUrl = clobBase(network);
   const body = {
     owner_address: input.owner,
@@ -242,15 +239,58 @@ export async function issueWalletClobSession(
     result.credential ?? (key && secret ? key + ":" + secret : ""),
     result,
   );
-  res.status(201).json({
-    ownerAddress: input.owner,
-    network,
-    chainId: network === "sepolia" ? 11155111 : 1,
-    config: {
-      walletAccess: {
-        ...walletAccessForRequest(req, input.owner),
-        [network]: true,
-      },
-    },
+  res.status(201).json(walletSessionResult(req, network, input.owner, true));
+}
+
+const storageProbe = "serapay_demo_cookie_check";
+
+function walletSessionStorageReady(res: Response) {
+  if (isSecretEncryptionReady()) return true;
+  res.status(503).json({ error: "Wallet access is unavailable on this instance.", errorCode: "invalid_config" });
+  return false;
+}
+
+export function replyWalletSessionStatus(req: RequestCookies, res: Response, network: WidgetNetwork, owner: string) {
+  if (!walletSessionStorageReady(res)) return;
+  const session = walletSessionResult(req, network, owner);
+  const cookiesReady = session.config.walletAccess[network] || parse(req.headers.cookie ?? "")[storageProbe] === "1";
+  // Confirm first-party cookies work before the user spends a signature and a key slot.
+  if (!cookiesReady) res.cookie(storageProbe, "1", { ...cookieOptions(), maxAge: 5 * 60_000 });
+  res.json({ ...session, cookiesReady });
+}
+
+export function walletSessionResult(req: RequestCookies, network: WidgetNetwork, owner: string, issued = false) {
+  const walletAccess = walletAccessForRequest(req, owner);
+  if (issued) walletAccess[network] = true;
+  return { ownerAddress: owner, network, chainId: network === "sepolia" ? 11155111 : 1, config: { walletAccess } };
+}
+
+function keyDate(value: unknown) {
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return null;
+  return new Date(value).toISOString();
+}
+
+export async function manageWalletKey(
+  network: WidgetNetwork,
+  input: { owner: string; action: string; timestamp: number; signature: string },
+) {
+  const { owner, action, timestamp, signature } = input;
+  const list = action === "list";
+  const id = list ? undefined : walletKeyId.parse(action.slice("revoke_".length));
+  if (!list && action !== "revoke_" + id) throw new Error("Invalid wallet key action.");
+  const response = await callSeraApi<unknown>({
+    baseUrl: clobBase(network), path: list ? "/api-keys/list" : "/api-keys/revoke",
+    method: "POST", authMode: "eip712", sensitiveRequest: true, sensitiveResponse: true,
+    body: { owner_address: owner, action, timestamp, signature, ...(id && { api_key: id }) },
+  });
+  if (!list) return;
+  const keys = Array.isArray(response) ? response : response && typeof response === "object" && "keys" in response ? response.keys : undefined;
+  if (!Array.isArray(keys)) throw new Error("Invalid key list.");
+  return keys.map((row): WalletKeyInfo => {
+    if (!row || (row.owner_address != null && String(row.owner_address).toLowerCase() !== owner.toLowerCase())) {
+      throw new Error("Unexpected key owner.");
+    }
+    return { id: walletKeyId.parse(row.api_key), label: typeof row.label === "string" ? row.label.slice(0, 128) : "",
+      createdAt: keyDate(row.create_time ?? row.created_at), lastUsedAt: keyDate(row.last_used_at ?? row.last_used_time) };
   });
 }

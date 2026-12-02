@@ -23,7 +23,6 @@ import { verifyTypedData } from "viem";
 import { sepolia, mainnet } from "viem/chains";
 import {
   getMerchantByWallet,
-  getDb,
   getApiKeyConfigRecord,
   getMerchantByStoreAddress,
   getMerchantById,
@@ -212,6 +211,13 @@ function notifySseClients(txId: string, data: object) {
 // ─── Merchant endpoints ───────────────────────────────────────────────────────
 
 function sendMerchantWriteError(res: Response, error: unknown) {
+  if (error instanceof Error && "code" in error && error.code === "DATABASE_UNAVAILABLE") {
+    res.status(503).json({
+      error: "Merchant services are temporarily unavailable. Try again shortly.",
+      errorCode: "DEMO_STORAGE_UNAVAILABLE",
+    });
+    return;
+  }
   if (error instanceof MerchantNameSchemaUnavailableError) {
     res.status(503).json({ error: error.message, errorCode: "MERCHANT_NAME_SCHEMA_REQUIRED" });
     return;
@@ -349,20 +355,8 @@ function isMerchantLogoUpload(value: string): boolean {
 }
 
 // The Accept workspace uses its existing wallet login. Branding is shared across networks.
-paymentRouter.use("/merchant/branding", async (_req, res, next) => {
-  res.setHeader("Cache-Control", "private, no-store");
-  try {
-    // A configured profile database must never silently become temporary in-memory data.
-    if (process.env.DATABASE_URL && !(await getDb())) {
-      res.status(503).json({ error: "Merchant profiles are temporarily unavailable. Try again shortly." }); return;
-    }
-    next();
-  } catch {
-    res.status(503).json({ error: "Merchant profiles are temporarily unavailable. Try again shortly." });
-  }
-});
-
 paymentRouter.get("/merchant/branding/:walletAddress", async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   try {
     const identity = await verifyPrivyRequest(req);
     const wallet = req.params.walletAddress.toLowerCase();
@@ -1659,6 +1653,98 @@ paymentRouter.post("/payment/create", async (req, res) => {
   }
 });
 
+async function quotePaymentPreview(input: {
+  baseUrl: string; chainId: number; fromToken: SeraToken; toToken: SeraToken; receiver: string;
+  requestedInputRaw?: string; targetOutputRaw?: string; merchantId?: string;
+}) {
+  const { baseUrl, chainId, fromToken, toToken, receiver, targetOutputRaw, merchantId } = input;
+  const [rawConfig, seraNowSec] = await Promise.all([
+    callSeraApi<unknown>({ baseUrl, path: "/config", authMode: "none", merchantId }),
+    getSeraServerTimestamp(baseUrl, merchantId),
+  ]);
+  const owner = getSeraPreflightProbeAddress();
+  if (owner === receiver.toLowerCase()) {
+    throw new SeraQuoteValidationError("invalid_config", "The preview owner and recipient must differ.");
+  }
+  const minimum = BigInt(fromToken.min_trade_amount_raw || "0");
+  const solve = (amount: string, target?: string, mode: "pay_more" | "receive_less" = "pay_more") =>
+    solveSeraFixedOutputQuote({
+      initialRequest: { from_token: fromToken.address.toLowerCase() as `0x${string}`,
+        to_token: toToken.address.toLowerCase() as `0x${string}`, from_amount: amount,
+        owner_address: owner, recipient: receiver.toLowerCase() as `0x${string}`,
+        expiration: seraNowSec + 300, gas_mode: mode },
+      targetOutputRaw: target,
+      minimumInputRaw: minimum.toString(), minimumInputSymbol: fromToken.symbol,
+      config: rawConfig, expectedChainId: chainId, serverTime: seraNowSec, policy: getSeraFixedOutputPolicy(),
+      requestQuote: body => callSeraApi<unknown>({ baseUrl, path: "/swap/quote",
+        method: "POST", body, authMode: "none", merchantId }),
+    });
+  let requested = input.requestedInputRaw;
+  if (!requested && targetOutputRaw) {
+    // A quote in the other direction says nothing about this payer's available liquidity.
+    // For a common peg start at parity, then let the solver check the real amount and resize.
+    const payScale = 10n ** BigInt(fromToken.decimals);
+    let numerator = payScale;
+    let denominator = 10n ** BigInt(toToken.decimals);
+    if (!fromToken.currency || fromToken.currency !== toToken.currency) {
+      const sampleRaw = minimum > payScale ? minimum : payScale;
+      const sample = await solve(sampleRaw.toString());
+      numerator = sampleRaw;
+      denominator = BigInt(sample.quote.routeParams.minOutputAmount);
+    }
+    requested = ((BigInt(targetOutputRaw) * numerator + denominator - 1n) / denominator).toString();
+  }
+  if (!requested) throw new SeraQuoteValidationError("invalid_request", "Enter an amount to estimate.");
+  const result = await solve(requested, targetOutputRaw, targetOutputRaw ? "pay_more" : "receive_less");
+  return { result, seraNowSec };
+}
+
+// Invoices accept at most six decimal places. Round a spending bound up and a receiving floor down.
+function invoiceQuoteAmount(raw: string, decimals: number, roundUp: boolean) {
+  const step = 10n ** BigInt(Math.max(0, decimals - 6));
+  const units = (BigInt(raw) + (roundUp ? step - 1n : 0n)) / step * step;
+  if (units <= 0n) throw new SeraQuoteValidationError("amount_below_min", "The quoted amount is too small.");
+  const amount = fromRawTokenAmount(units, decimals);
+  if (!amountStringSchema.safeParse(amount).success)
+    throw new SeraQuoteValidationError("invalid_request", "The quoted amount is outside the supported invoice range.");
+  return amount;
+}
+
+const estimateInput = z.strictObject({
+  chainId: z.union([z.literal(1), z.literal(11155111)]), payCoin: z.string().regex(COIN_SYMBOL_RE),
+  receiveCoin: z.string().regex(COIN_SYMBOL_RE), side: z.enum(["pay", "receive"]), amount: amountStringSchema,
+});
+
+paymentRouter.post("/payment/estimate", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  const parsed = estimateInput.safeParse(req.body);
+  if (!parsed.success || parsed.data.payCoin === parsed.data.receiveCoin) {
+    res.status(400).json({ errorCode: "invalid_request" }); return;
+  }
+  try {
+    const { chainId, payCoin, receiveCoin, side, amount } = parsed.data;
+    const baseUrl = getSeraApiBaseUrlForChain(chainId);
+    const [fromToken, toToken] = await Promise.all([resolveSeraSwapToken(baseUrl, payCoin), resolveSeraSwapToken(baseUrl, receiveCoin)]);
+    const decimals = side === "pay" ? fromToken.decimals : toToken.decimals;
+    if ((amount.split(".")[1]?.length ?? 0) > decimals) {
+      throw new SeraQuoteValidationError("invalid_request", "The amount exceeds token precision.");
+    }
+    const raw = toRawTokenAmount(amount, decimals);
+    const { result } = await quotePaymentPreview({
+      baseUrl, chainId, fromToken, toToken, receiver: "0x0000000000000000000000000000000000000001",
+      ...(side === "pay" ? { requestedInputRaw: raw } : { targetOutputRaw: raw }),
+    });
+    res.json({
+      payAmount: side === "pay" ? amount : invoiceQuoteAmount(result.finalRequest.from_amount, fromToken.decimals, true),
+      maximumPayAmount: invoiceQuoteAmount(result.quote.routeParams.maxInputAmount, fromToken.decimals, true),
+      receiveAmount: side === "receive" ? amount : invoiceQuoteAmount(result.quote.routeParams.minOutputAmount, toToken.decimals, false),
+    });
+  } catch (error) {
+    const failure = seraRouteErrorResponse(error);
+    res.status(failure.status).json(failure.body);
+  }
+});
+
 /**
  * Merchant-authenticated, disposable liquidity check used immediately before
  * generating a cross-currency QR. It persists no payment and deliberately
@@ -1766,44 +1852,9 @@ export async function preflightMerchantPayment(req: any, res: Response) {
       return;
     }
 
-    const [rawConfig, seraNowSec] = await Promise.all([
-      callSeraApi<unknown>({ baseUrl, path: "/config", authMode: "none", merchantId: req.merchant.id }),
-      getSeraServerTimestamp(baseUrl, req.merchant.id),
-    ]);
-    const probeOwner = getSeraPreflightProbeAddress();
-    if (probeOwner === resolved.toAddress.toLowerCase()) {
-      throw new SeraQuoteValidationError(
-        "invalid_config",
-        "The Sera preflight probe address must differ from the merchant recipient",
-        { field: "SERA_PREFLIGHT_PROBE_ADDRESS" },
-      );
-    }
-    const initialRequest: SeraSwapQuoteRequest = {
-      from_token: fromToken.address.toLowerCase() as `0x${string}`,
-      to_token: toToken.address.toLowerCase() as `0x${string}`,
-      from_amount: requestedInputRaw,
-      owner_address: probeOwner,
-      recipient: resolved.toAddress.toLowerCase() as `0x${string}`,
-      expiration: seraNowSec + 300,
-      gas_mode: "pay_more",
-    };
-    const result = await solveSeraFixedOutputQuote({
-      initialRequest,
-      targetOutputRaw,
-      minimumInputRaw: fromToken.min_trade_amount_raw || "0",
-      minimumInputSymbol: fromToken.symbol,
-      config: rawConfig,
-      expectedChainId: chainId,
-      serverTime: seraNowSec,
-      policy: getSeraFixedOutputPolicy(),
-      requestQuote: (request) => callSeraApi<unknown>({
-        baseUrl,
-        path: "/swap/quote",
-        method: "POST",
-        body: request,
-        authMode: "none",
-        merchantId: req.merchant.id,
-      }),
+    const { result, seraNowSec } = await quotePaymentPreview({
+      baseUrl, chainId, fromToken, toToken, receiver: resolved.toAddress,
+      requestedInputRaw, targetOutputRaw, merchantId: req.merchant.id,
     });
     const summary = toSeraPreflightSummary(result, seraNowSec);
     res.json({

@@ -1083,6 +1083,17 @@
   padding: .75rem;
   font-size: .8rem;
 }
+.sera-access-wait { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 1rem; background: #0006; }
+.sera-access-wait-card { display: grid; gap: 1rem; padding: 1.25rem; border-radius: 16px; background: white; color: #12291d; }
+.sera-access-wait-card button { min-height: 40px; border: 1px solid #82998c; border-radius: 10px; font-weight: 600; }
+.sera-access-keys { display: grid; gap: .5rem; list-style: none; margin: 0; padding: 0; }
+.sera-access-keys button, .sera-access-key {
+  display: grid; grid-template-columns: 1fr auto; gap: .25rem .625rem; align-items: center;
+  width: 100%; text-align: left; padding: .75rem; border: 1px solid #c8d6cd; border-radius: 12px;
+}
+.sera-access-keys button:hover, .sera-access-keys button:focus-visible { background: #eff8f2; }
+.sera-access-keys strong, .sera-access-key strong { overflow-wrap: anywhere; }
+.sera-access-keys small { grid-column: 1 / -1; color: #506158; }
 .sera-access-account span { color: #506158; }
 .sera-access-account code { overflow-wrap: anywhere; }
 

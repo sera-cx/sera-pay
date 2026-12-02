@@ -2,6 +2,7 @@ import { customMerchantName } from "../../shared/merchant-name";
 import { eq, asc, desc, and, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
+import { ensureFeatureDemoMigrations } from "../../scripts/feature-demo-schema.mjs";
 import {
   InsertUser,
   users,
@@ -290,8 +291,7 @@ export async function assertDemoStorageReady(): Promise<void> {
 
 async function verifyDemoSchema(pool: pg.Pool) {
   const { rows: [row] } = await pool.query(`
-    SELECT current_schema() AS schema,
-           to_regclass('sera_demo.merchant_qr_requests') IS NOT NULL AS qr,
+    SELECT to_regclass('sera_demo.merchant_qr_requests') IS NOT NULL AS qr,
            to_regclass('sera_demo.transaction_hash_ownership') IS NOT NULL AS ownership,
            EXISTS (
              SELECT 1 FROM pg_trigger
@@ -299,7 +299,7 @@ async function verifyDemoSchema(pool: pg.Pool) {
                AND tgname = 'trg_enforce_transaction_hash_ownership' AND tgenabled <> 'D'
            ) AS ownership_trigger
   `);
-  if (row.schema !== 'sera_demo' || !row.qr || !row.ownership || !row.ownership_trigger) {
+  if (!row.qr || !row.ownership || !row.ownership_trigger) {
     throw new Error("Sera demo storage migration required");
   }
 }
@@ -307,11 +307,8 @@ async function verifyDemoSchema(pool: pg.Pool) {
 async function createPostgresPool(): Promise<pg.Pool | null> {
   let pool: pg.Pool | null = null;
   try {
-    const url = new URL(process.env.DATABASE_URL!);
-    url.searchParams.set("options", "-csearch_path=sera_demo");
     pool = new pg.Pool({
-      connectionString: url.toString(),
-      options: "-csearch_path=sera_demo",
+      connectionString: process.env.DATABASE_URL,
       max: 10,
       connectionTimeoutMillis: 15_000,
       idleTimeoutMillis: 60_000,
@@ -321,6 +318,12 @@ async function createPostgresPool(): Promise<pg.Pool | null> {
     pool.on("error", () => {
       console.warn("[Demo database] PostgreSQL pool error");
     });
+    const migrationClient = await pool.connect();
+    try {
+      await ensureFeatureDemoMigrations(migrationClient);
+    } finally {
+      migrationClient.release();
+    }
     await verifyDemoSchema(pool);
     // Only now is it safe for anyone else to see it.
     _pgPool = pool;
@@ -330,7 +333,11 @@ async function createPostgresPool(): Promise<pg.Pool | null> {
   } catch (error) {
     _pgUnavailableReason = error instanceof Error ? error.message : String(error);
     _pgUnavailableUntil = Date.now() + PG_UNAVAILABLE_COOLDOWN_MS;
-    console.warn("[Demo database] PostgreSQL unavailable; demo persistence is paused");
+    const code = (error as { code?: string } | null)?.code;
+    const cause = code === "42501" ? "schema or table permission denied"
+      : code && /^[A-Z0-9_]{3,15}$/.test(code) ? code
+      : _pgUnavailableReason === "Sera demo storage migration required" ? "schema validation failed" : "initialization failed";
+    console.warn("[Demo database] PostgreSQL unavailable; demo persistence is paused", { cause });
     await pool?.end().catch(() => undefined);
     _pgPool = null;
     // The cached drizzle handle may wrap the pool just ended. Drop it so the
@@ -342,7 +349,7 @@ async function createPostgresPool(): Promise<pg.Pool | null> {
 }
 
 async function pgSelectOne<T>(pool: pg.Pool, table: string, where: string, values: unknown[]): Promise<T | undefined> {
-  const sql = `SELECT * FROM ${q(table)} WHERE ${where} LIMIT 1`;
+  const sql = `SELECT * FROM "sera_demo".${q(table)} WHERE ${where} LIMIT 1`;
   try {
     const result = await pool.query(sql, values);
     return result.rows[0] as T | undefined;
@@ -361,7 +368,7 @@ async function pgInsert(pool: pg.Pool, table: string, data: Record<string, unkno
   const columns = entries.map(([key]) => q(key)).join(", ");
   const placeholders = entries.map((_, index) => `$${index + 1}`).join(", ");
   const values = entries.map(([, value]) => normalizeDbValue(value));
-  await pool.query(`INSERT INTO ${q(table)} (${columns}) VALUES (${placeholders})`, values);
+  await pool.query(`INSERT INTO "sera_demo".${q(table)} (${columns}) VALUES (${placeholders})`, values);
 }
 
 async function pgUpdate(pool: pg.Pool, table: string, id: string, data: Record<string, unknown>) {
@@ -370,7 +377,7 @@ async function pgUpdate(pool: pg.Pool, table: string, id: string, data: Record<s
   const set = entries.map(([key], index) => `${q(key)} = $${index + 1}`).join(", ");
   const values = entries.map(([, value]) => normalizeDbValue(value));
   values.push(id);
-  await pool.query(`UPDATE ${q(table)} SET ${set}, "updatedAt" = now() WHERE "id" = $${values.length}`, values);
+  await pool.query(`UPDATE "sera_demo".${q(table)} SET ${set}, "updatedAt" = now() WHERE "id" = $${values.length}`, values);
 }
 
 export async function getDb() {
@@ -420,7 +427,7 @@ export async function updateUserNameByWallet(walletAddress: string, name: string
   const pgPool = await getPostgresPool();
   if (pgPool) {
     await pgPool.query(
-      `UPDATE "users" SET "name" = $1, "updatedAt" = now() WHERE lower("privy_wallet") = $2 OR lower("user_wallet") = $2`,
+      `UPDATE "sera_demo"."users" SET "name" = $1, "updatedAt" = now() WHERE lower("privy_wallet") = $2 OR lower("user_wallet") = $2`,
       [trimmedName, normalizedWallet],
     );
     return;
@@ -508,7 +515,7 @@ export async function setMerchantRegistrationName(id: string, walletAddress: str
   if (pgPool) {
     return writeMerchantName(name, walletAddress, async flag => {
       await pgPool.query(
-        `UPDATE "merchants" SET "name" = $1, "updatedAt" = now()${flag ? ', "nameIsCustom" = true' : ''}
+        `UPDATE "sera_demo"."merchants" SET "name" = $1, "updatedAt" = now()${flag ? ', "nameIsCustom" = true' : ''}
          WHERE "id" = $2 AND "name" = $3${flag ? ' AND "nameIsCustom" = false' : ''}`,
         [name, id, previousName],
       );
@@ -618,10 +625,10 @@ export async function createDirectTransactionWithReservation(input: {
       await client.query("BEGIN");
       let order: MenuOrder | undefined;
       if (input.orderId) {
-        order = (await client.query(`SELECT * FROM "menu_orders" WHERE "id" = $1 FOR UPDATE`, [input.orderId]))
+        order = (await client.query(`SELECT * FROM "sera_demo"."menu_orders" WHERE "id" = $1 FOR UPDATE`, [input.orderId]))
           .rows[0] as MenuOrder | undefined;
         if (!await validateOrder(order, async (id) => (
-          await client.query(`SELECT * FROM "transactions" WHERE "id" = $1`, [id])
+          await client.query(`SELECT * FROM "sera_demo"."transactions" WHERE "id" = $1`, [id])
         ).rows[0] as Transaction | undefined)) {
           await client.query("ROLLBACK");
           return { outcome: "binding_conflict", resource: "menu_order", resourceId: input.orderId };
@@ -630,11 +637,11 @@ export async function createDirectTransactionWithReservation(input: {
       let paymentIntent: PaymentIntent | undefined;
       if (input.paymentIntentId) {
         paymentIntent = (await client.query(
-          `SELECT * FROM "payment_intents" WHERE "id" = $1 FOR UPDATE`,
+          `SELECT * FROM "sera_demo"."payment_intents" WHERE "id" = $1 FOR UPDATE`,
           [input.paymentIntentId],
         )).rows[0] as PaymentIntent | undefined;
         if (!await validateIntent(paymentIntent, async (id) => (
-          await client.query(`SELECT * FROM "transactions" WHERE "id" = $1`, [id])
+          await client.query(`SELECT * FROM "sera_demo"."transactions" WHERE "id" = $1`, [id])
         ).rows[0] as Transaction | undefined)) {
           await client.query("ROLLBACK");
           return { outcome: "binding_conflict", resource: "payment_intent", resourceId: input.paymentIntentId };
@@ -645,12 +652,12 @@ export async function createDirectTransactionWithReservation(input: {
       const placeholders = entries.map((_, index) => `$${index + 1}`).join(", ");
       const values = entries.map(([, value]) => normalizeDbValue(value));
       const transaction = (await client.query(
-        `INSERT INTO "transactions" (${columns}) VALUES (${placeholders}) RETURNING *`,
+        `INSERT INTO "sera_demo"."transactions" (${columns}) VALUES (${placeholders}) RETURNING *`,
         values,
       )).rows[0] as Transaction;
       if (order) {
         await client.query(
-          `UPDATE "menu_orders"
+          `UPDATE "sera_demo"."menu_orders"
            SET "status" = 'payment_pending', "paymentId" = $1,
                "transactionId" = $1, "updatedAt" = now()
            WHERE "id" = $2 AND "merchantId" = $3`,
@@ -659,7 +666,7 @@ export async function createDirectTransactionWithReservation(input: {
       }
       if (paymentIntent) {
         await client.query(
-          `UPDATE "payment_intents"
+          `UPDATE "sera_demo"."payment_intents"
            SET "status" = 'processing', "transactionId" = $1, "updatedAt" = now()
            WHERE "id" = $2 AND "merchantId" = $3`,
           [transaction.id, paymentIntent.id, transaction.merchantId],
@@ -767,7 +774,7 @@ export async function getActiveSeraSwapTransactionByCheckoutAttemptKey(
   const pgPool = await getPostgresPool();
   if (pgPool) {
     const result = await pgPool.query(
-      `SELECT * FROM "transactions"
+      `SELECT * FROM "sera_demo"."transactions"
        WHERE lower(btrim("checkoutAttemptKey")) = $1
          AND "status" IN ('pending', 'confirming')
          AND ("quoteUuid" IS NOT NULL OR "intentHash" IS NOT NULL)
@@ -915,7 +922,7 @@ export async function claimDirectTransactionNotification(
     try {
       await client.query("BEGIN");
       const transactionResult = await client.query(
-        `SELECT * FROM "transactions" WHERE "id" = $1 FOR UPDATE`,
+        `SELECT * FROM "sera_demo"."transactions" WHERE "id" = $1 FOR UPDATE`,
         [transactionId],
       );
       const transaction = transactionResult.rows[0] as Transaction | undefined;
@@ -934,7 +941,7 @@ export async function claimDirectTransactionNotification(
       let order: MenuOrder | undefined;
       if (orderId != null) {
         const orderResult = await client.query(
-          `SELECT * FROM "menu_orders" WHERE "id" = $1 FOR UPDATE`,
+          `SELECT * FROM "sera_demo"."menu_orders" WHERE "id" = $1 FOR UPDATE`,
           [orderId],
         );
         order = orderResult.rows[0] as MenuOrder | undefined;
@@ -953,12 +960,12 @@ export async function claimDirectTransactionNotification(
       let paymentIntent: PaymentIntent | undefined;
       if (references.paymentIntentId) {
         paymentIntent = (await client.query(
-          `SELECT * FROM "payment_intents" WHERE "id" = $1 FOR UPDATE`,
+          `SELECT * FROM "sera_demo"."payment_intents" WHERE "id" = $1 FOR UPDATE`,
           [references.paymentIntentId],
         )).rows[0] as PaymentIntent | undefined;
         const previousOwner = paymentIntent?.transactionId && paymentIntent.transactionId !== transaction!.id
           ? (await client.query(
-              `SELECT * FROM "transactions" WHERE "id" = $1`,
+              `SELECT * FROM "sera_demo"."transactions" WHERE "id" = $1`,
               [paymentIntent.transactionId],
             )).rows[0] as Transaction | undefined
           : undefined;
@@ -980,7 +987,7 @@ export async function claimDirectTransactionNotification(
       }
 
       const updateResult = await client.query(
-        `UPDATE "transactions"
+        `UPDATE "sera_demo"."transactions"
          SET "txHash" = $1, "fromAddress" = $3, "status" = 'confirming',
            "notifiedAt" = COALESCE("notifiedAt", now()), "updatedAt" = now()
          WHERE "id" = $2 AND "intentHash" IS NULL AND "verified" = 0
@@ -1007,7 +1014,7 @@ export async function claimDirectTransactionNotification(
 
       if (order) {
         await client.query(
-          `UPDATE "menu_orders"
+          `UPDATE "sera_demo"."menu_orders"
            SET "status" = 'payment_submitted', "paymentId" = $1,
              "transactionId" = $1, "updatedAt" = now()
            WHERE "id" = $2 AND "merchantId" = $3
@@ -1018,7 +1025,7 @@ export async function claimDirectTransactionNotification(
       }
       if (paymentIntent) {
         await client.query(
-          `UPDATE "payment_intents"
+          `UPDATE "sera_demo"."payment_intents"
            SET "status" = 'processing', "transactionId" = $1, "updatedAt" = now()
            WHERE "id" = $2 AND "merchantId" = $3`,
           [transactionId, paymentIntent.id, updated.merchantId],
@@ -1260,7 +1267,7 @@ export async function claimDirectTransactionCancellation(input: {
     try {
       await client.query("BEGIN");
       const transaction = (await client.query(
-        `SELECT * FROM "transactions" WHERE "id" = $1 FOR UPDATE`,
+        `SELECT * FROM "sera_demo"."transactions" WHERE "id" = $1 FOR UPDATE`,
         [transactionId],
       )).rows[0] as Transaction | undefined;
       if (classifyDirectTransactionCancellation(transaction) !== "claimable") {
@@ -1268,13 +1275,13 @@ export async function claimDirectTransactionCancellation(input: {
         return resultFor(transaction);
       }
       const updated = (await client.query(
-        `UPDATE "transactions"
+        `UPDATE "sera_demo"."transactions"
          SET "status" = 'canceled', "notes" = $1, "memo" = $2, "updatedAt" = now()
          WHERE "id" = $3 RETURNING *`,
         [input.notes, input.memo === undefined ? transaction!.memo : input.memo, transactionId],
       )).rows[0] as Transaction;
       await client.query(
-        `UPDATE "menu_orders" SET "status" = 'canceled', "updatedAt" = now()
+        `UPDATE "sera_demo"."menu_orders" SET "status" = 'canceled', "updatedAt" = now()
          WHERE "merchantId" = $1
            AND ("paymentId" = $2 OR "transactionId" = $2)
            AND ("paymentId" IS NULL OR "paymentId" = $2)
@@ -1282,7 +1289,7 @@ export async function claimDirectTransactionCancellation(input: {
         [transaction!.merchantId, transactionId],
       );
       await client.query(
-        `UPDATE "payment_intents" SET "status" = 'canceled', "updatedAt" = now()
+        `UPDATE "sera_demo"."payment_intents" SET "status" = 'canceled', "updatedAt" = now()
          WHERE "merchantId" = $1 AND "transactionId" = $2`,
         [transaction!.merchantId, transactionId],
       );
@@ -1426,7 +1433,7 @@ export async function updateSeraSwapLifecycle(
     const values = entries.map(([, value]) => normalizeDbValue(value));
     values.push(transactionId);
     const result = await pgPool.query(
-      `UPDATE "transactions" SET ${set}, "updatedAt" = now() WHERE "id" = $${values.length} RETURNING *`,
+      `UPDATE "sera_demo"."transactions" SET ${set}, "updatedAt" = now() WHERE "id" = $${values.length} RETURNING *`,
       values,
     );
     return result.rows[0] as Transaction | undefined;
@@ -1635,7 +1642,7 @@ export async function claimSeraSwapPostNetworkUpdate(
         AND "provisionalSettlementConfirmations" IS NULL`;
     }
     const result = await pgPool.query(
-      `UPDATE "transactions"
+      `UPDATE "sera_demo"."transactions"
        SET ${set}, "updatedAt" = now()
        WHERE "id" = $${transactionIdParameter}
          AND lower("intentHash") = $${intentHashParameter}
@@ -1750,7 +1757,7 @@ export async function reopenSeraSwapAfterStaleRejection(
     try {
       await client.query("BEGIN");
       const result = await client.query(
-        `SELECT * FROM "transactions" WHERE "id" = $1 FOR UPDATE`,
+        `SELECT * FROM "sera_demo"."transactions" WHERE "id" = $1 FOR UPDATE`,
         [input.transactionId],
       );
       const transaction = result.rows[0] as Transaction | undefined;
@@ -1762,7 +1769,7 @@ export async function reopenSeraSwapAfterStaleRejection(
           : { outcome: decision, transaction: transaction! };
       }
       const updatedResult = await client.query(
-        `UPDATE "transactions"
+        `UPDATE "sera_demo"."transactions"
          SET "status" = 'pending', "submitState" = 'quote_ready',
              "seraStatus" = 'quote_stale', "failureCode" = 'quote_stale',
              "notes" = $1, "updatedAt" = now()
@@ -1774,7 +1781,7 @@ export async function reopenSeraSwapAfterStaleRejection(
       const references = parseSeraLinkedOutcomeReferences(transaction!.notes);
       if (references.orderId) {
         await client.query(
-          `UPDATE "menu_orders"
+          `UPDATE "sera_demo"."menu_orders"
            SET "status" = 'payment_pending', "updatedAt" = now()
            WHERE "id" = $1 AND "merchantId" = $2
              AND ("paymentId" = $3 OR "transactionId" = $3)
@@ -1785,7 +1792,7 @@ export async function reopenSeraSwapAfterStaleRejection(
       }
       if (references.paymentIntentId) {
         await client.query(
-          `UPDATE "payment_intents"
+          `UPDATE "sera_demo"."payment_intents"
            SET "status" = 'open', "updatedAt" = now()
            WHERE "id" = $1 AND "merchantId" = $2
              AND "transactionId" = $3 AND "status" = 'processing'`,
@@ -1962,7 +1969,7 @@ export async function claimSeraSwapCancellation(
     try {
       await client.query("BEGIN");
       const transaction = (await client.query(
-        `SELECT * FROM "transactions" WHERE "id" = $1 FOR UPDATE`,
+        `SELECT * FROM "sera_demo"."transactions" WHERE "id" = $1 FOR UPDATE`,
         [input.transactionId],
       )).rows[0] as Transaction | undefined;
       if (decisionFor(transaction) !== "claimable") {
@@ -1970,7 +1977,7 @@ export async function claimSeraSwapCancellation(
         return classify(transaction);
       }
       const updated = (await client.query(
-        `UPDATE "transactions"
+        `UPDATE "sera_demo"."transactions"
          SET "status" = 'canceled', "submitState" = 'canceled',
              "seraStatus" = 'cancelled', "failureCode" = 'canceled',
              "notes" = $1, "memo" = $2, "updatedAt" = now()
@@ -1980,7 +1987,7 @@ export async function claimSeraSwapCancellation(
       const references = parseSeraLinkedOutcomeReferences(transaction!.notes);
       if (references.orderId) {
         await client.query(
-          `UPDATE "menu_orders" SET "status" = 'canceled', "updatedAt" = now()
+          `UPDATE "sera_demo"."menu_orders" SET "status" = 'canceled', "updatedAt" = now()
            WHERE "id" = $1 AND "merchantId" = $2
              AND ("paymentId" = $3 OR "transactionId" = $3)
              AND ("paymentId" IS NULL OR "paymentId" = $3)
@@ -1990,7 +1997,7 @@ export async function claimSeraSwapCancellation(
       }
       if (references.paymentIntentId) {
         await client.query(
-          `UPDATE "payment_intents" SET "status" = 'canceled', "updatedAt" = now()
+          `UPDATE "sera_demo"."payment_intents" SET "status" = 'canceled', "updatedAt" = now()
            WHERE "id" = $1 AND "merchantId" = $2 AND "transactionId" = $3`,
           [references.paymentIntentId, transaction!.merchantId, transaction!.id],
         );
@@ -2171,7 +2178,7 @@ export async function refreshSeraSwapQuote(
       bindingPredicate = `"quoteUuid" = $${values.length} AND "submitState" = 'quote_ready'`;
     }
     const result = await pgPool.query(
-      `UPDATE "transactions"
+      `UPDATE "sera_demo"."transactions"
        SET ${set}, "updatedAt" = now()
        WHERE "id" = $${transactionIdParameter}
          AND "status" = 'pending'
@@ -2366,7 +2373,7 @@ export async function claimSeraSwapSubmission(
     try {
       await client.query("BEGIN");
       const transactionResult = await client.query(
-        `SELECT * FROM "transactions" WHERE "id" = $1 FOR UPDATE`,
+        `SELECT * FROM "sera_demo"."transactions" WHERE "id" = $1 FOR UPDATE`,
         [input.transactionId],
       );
       const transaction = transactionResult.rows[0] as Transaction | undefined;
@@ -2384,13 +2391,13 @@ export async function claimSeraSwapSubmission(
       let order: MenuOrder | undefined;
       if (references.orderId) {
         const orderResult = await client.query(
-          `SELECT * FROM "menu_orders" WHERE "id" = $1 FOR UPDATE`,
+          `SELECT * FROM "sera_demo"."menu_orders" WHERE "id" = $1 FOR UPDATE`,
           [references.orderId],
         );
         order = orderResult.rows[0] as MenuOrder | undefined;
         const previousOwnerId = order ? menuOrderSubmissionOwnerId(order, transaction!.id) : null;
         const previousOwnerResult = previousOwnerId && previousOwnerId !== "conflict"
-          ? await client.query(`SELECT * FROM "transactions" WHERE "id" = $1`, [previousOwnerId])
+          ? await client.query(`SELECT * FROM "sera_demo"."transactions" WHERE "id" = $1`, [previousOwnerId])
           : { rows: [] };
         if (!order || !canClaimMenuOrderForSeraSubmission(
           order,
@@ -2410,12 +2417,12 @@ export async function claimSeraSwapSubmission(
       let paymentIntent: PaymentIntent | undefined;
       if (references.paymentIntentId) {
         const intentResult = await client.query(
-          `SELECT * FROM "payment_intents" WHERE "id" = $1 FOR UPDATE`,
+          `SELECT * FROM "sera_demo"."payment_intents" WHERE "id" = $1 FOR UPDATE`,
           [references.paymentIntentId],
         );
         paymentIntent = intentResult.rows[0] as PaymentIntent | undefined;
         const previousOwnerResult = paymentIntent?.transactionId && paymentIntent.transactionId !== transaction!.id
-          ? await client.query(`SELECT * FROM "transactions" WHERE "id" = $1`, [paymentIntent.transactionId])
+          ? await client.query(`SELECT * FROM "sera_demo"."transactions" WHERE "id" = $1`, [paymentIntent.transactionId])
           : { rows: [] };
         if (!paymentIntent || !canClaimPaymentIntentForSeraSubmission(
           paymentIntent,
@@ -2440,7 +2447,7 @@ export async function claimSeraSwapSubmission(
         intentPredicate = ` AND lower("intentHash") = $${values.length}`;
       }
       const result = await client.query(
-        `UPDATE "transactions"
+        `UPDATE "sera_demo"."transactions"
          SET "submitState" = 'submitting',
              "status" = 'confirming',
              "submittedBlockNumber" = COALESCE($4, "submittedBlockNumber"),
@@ -2461,7 +2468,7 @@ export async function claimSeraSwapSubmission(
       } else {
         if (order) {
           await client.query(
-            `UPDATE "menu_orders"
+            `UPDATE "sera_demo"."menu_orders"
              SET "status" = 'payment_submitted', "paymentId" = $1,
                  "transactionId" = $1, "updatedAt" = now()
              WHERE "id" = $2 AND "merchantId" = $3`,
@@ -2470,7 +2477,7 @@ export async function claimSeraSwapSubmission(
         }
         if (paymentIntent) {
           await client.query(
-            `UPDATE "payment_intents"
+            `UPDATE "sera_demo"."payment_intents"
              SET "status" = 'processing', "transactionId" = $1, "updatedAt" = now()
              WHERE "id" = $2 AND "merchantId" = $3`,
             [updated.id, paymentIntent.id, updated.merchantId],
@@ -2796,7 +2803,7 @@ async function findIncompatibleTransactionBySettlementHash(
   if (pgPool) {
     const result = await pgPool.query(
       `SELECT "ownerKind", "directTransactionId"
-       FROM "transaction_hash_ownership"
+       FROM "sera_demo"."transaction_hash_ownership"
        WHERE "txHash" = $1 AND "ownerKind" = 'direct'
        LIMIT 1`,
       [normalized],
@@ -2899,7 +2906,7 @@ export async function claimSeraSwapSettlementConfirmation(
         additionalBindings += ` AND "tradeId" = $${values.length}`;
       }
       const result = await pgPool.query(
-        `UPDATE "transactions"
+        `UPDATE "sera_demo"."transactions"
          SET ${set}, "updatedAt" = now()
          WHERE "id" = $${transactionIdParameter}
            AND lower("intentHash") = $${intentHashParameter}
@@ -3234,7 +3241,7 @@ export async function prepareSeraSwapOutcomeSync(
     try {
       await client.query("BEGIN");
       const transactionResult = await client.query(
-        `SELECT * FROM "transactions" WHERE "id" = $1 FOR UPDATE`,
+        `SELECT * FROM "sera_demo"."transactions" WHERE "id" = $1 FOR UPDATE`,
         [normalizedTransactionId],
       );
       const transaction = transactionResult.rows[0] as Transaction | undefined;
@@ -3246,7 +3253,7 @@ export async function prepareSeraSwapOutcomeSync(
 
       const references = parseSeraLinkedOutcomeReferences(transaction!.notes);
       const orderResult = await client.query(
-        `SELECT * FROM "menu_orders"
+        `SELECT * FROM "sera_demo"."menu_orders"
          WHERE "transactionId" = $1 OR "paymentId" = $1
            OR ($2::varchar IS NOT NULL AND "id" = $2)
            OR ($3::varchar IS NOT NULL AND "paymentIntentId" = $3)
@@ -3261,7 +3268,7 @@ export async function prepareSeraSwapOutcomeSync(
       const intentResult = paymentIntentIds.length === 0
         ? { rows: [] }
         : await client.query(
-            `SELECT * FROM "payment_intents" WHERE "id" = ANY($1::varchar[]) FOR UPDATE`,
+            `SELECT * FROM "sera_demo"."payment_intents" WHERE "id" = ANY($1::varchar[]) FOR UPDATE`,
             [paymentIntentIds],
           );
       const plan = planSeraLinkedOutcomeSync(
@@ -3284,7 +3291,7 @@ export async function prepareSeraSwapOutcomeSync(
 
       for (const order of plan.menuOrderPatches) {
         await client.query(
-          `UPDATE "menu_orders"
+          `UPDATE "sera_demo"."menu_orders"
            SET "status" = $1, "paymentId" = $2, "transactionId" = $3,
                "paymentIntentId" = $4, "updatedAt" = now()
            WHERE "id" = $5`,
@@ -3293,7 +3300,7 @@ export async function prepareSeraSwapOutcomeSync(
       }
       for (const intent of plan.paymentIntentPatches) {
         await client.query(
-          `UPDATE "payment_intents"
+          `UPDATE "sera_demo"."payment_intents"
            SET "status" = $1, "transactionId" = $2, "updatedAt" = now()
            WHERE "id" = $3`,
           [intent.status, intent.transactionId, intent.id],
@@ -3510,7 +3517,7 @@ export async function completeSeraSwapOutcomeSync(
         AND "txHash" IS NULL AND "settlementTxHash" IS NULL`;
     }
     const result = await pgPool.query(
-      `UPDATE "transactions"
+      `UPDATE "sera_demo"."transactions"
        SET "seraOutcomeSyncedAt" = $1${webhookSet}, "updatedAt" = now()
        WHERE "id" = $2 AND "quoteUuid" = $3 AND lower("intentHash") = $4
          AND "seraOutcomeSyncedAt" IS NULL AND ${terminalPredicate}
@@ -3572,7 +3579,7 @@ export async function getUnsyncedSeraSwapOutcomes(limit = 100): Promise<Transact
   const pgPool = await getPostgresPool();
   if (pgPool) {
     const result = await pgPool.query(
-      `SELECT * FROM "transactions"
+      `SELECT * FROM "sera_demo"."transactions"
        WHERE "quoteUuid" IS NOT NULL AND btrim("quoteUuid") <> ''
          AND COALESCE("intentHash" ~* '^0x[0-9a-f]{64}$', FALSE)
          AND "seraOutcomeSyncedAt" IS NULL
@@ -3644,7 +3651,7 @@ export async function deferSeraSwapOutcomeSync(transactionId: string): Promise<v
   const pgPool = await getPostgresPool();
   if (pgPool) {
     await pgPool.query(
-      `UPDATE "transactions" SET "updatedAt" = now()
+      `UPDATE "sera_demo"."transactions" SET "updatedAt" = now()
        WHERE "id" = $1 AND "seraOutcomeSyncedAt" IS NULL
          AND (
            ("status" = 'confirmed' AND "verified" = 1 AND "submitState" = 'settled')
@@ -3676,7 +3683,7 @@ export async function getMerchantTransactions(merchantId: string, limit = 50, of
   const pgPool = await getPostgresPool();
   if (pgPool) {
     const result = await pgPool.query(
-      `SELECT * FROM "transactions" WHERE "merchantId" = $1
+      `SELECT * FROM "sera_demo"."transactions" WHERE "merchantId" = $1
        ${scope ? `AND "chainId" = $4 AND (lower("toAddress") = $5${scope.includeTracked ? ' OR "qrRequestId" IS NOT NULL' : ''})` : ''}
        ${scope?.qrRequestId ? 'AND "qrRequestId" = $6' : ''}
        ORDER BY "createdAt" DESC, id DESC LIMIT $2 OFFSET $3`,
@@ -3703,7 +3710,7 @@ export async function getPendingTransactions(): Promise<Transaction[]> {
   const pgPool = await getPostgresPool();
   if (pgPool) {
     const result = await pgPool.query(
-      `SELECT * FROM "transactions" WHERE "status" IN ('pending', 'confirming') AND "verified" = 0 ORDER BY "createdAt" DESC LIMIT 100`,
+      `SELECT * FROM "sera_demo"."transactions" WHERE "status" IN ('pending', 'confirming') AND "verified" = 0 ORDER BY "createdAt" DESC LIMIT 100`,
     );
     return result.rows as Transaction[];
   }
@@ -3761,7 +3768,7 @@ export async function getPendingSeraSwapTransactions(
   if (pgPool) {
     const result = await pgPool.query(
       `SELECT *
-         FROM "transactions"
+         FROM "sera_demo"."transactions"
         WHERE "status" = 'confirming'
           AND "verified" = 0
           AND ("quoteUuid" IS NOT NULL OR "intentHash" IS NOT NULL OR "submitState" IS NOT NULL)
@@ -3806,7 +3813,7 @@ export async function getRecentPendingSeraSwapTransactions(limit = 100): Promise
   if (pgPool) {
     const result = await pgPool.query(
       `SELECT *
-         FROM "transactions"
+         FROM "sera_demo"."transactions"
         WHERE "status" = 'confirming'
           AND "verified" = 0
           AND ("quoteUuid" IS NOT NULL OR "intentHash" IS NOT NULL OR "submitState" IS NOT NULL)
@@ -3850,7 +3857,7 @@ export async function getTransactionsByFromAddress(fromAddress: string, limit = 
   const pgPool = await getPostgresPool();
   if (pgPool) {
     const result = await pgPool.query(
-      `SELECT * FROM "transactions" WHERE "fromAddress" = $1 ORDER BY "createdAt" DESC LIMIT $2`,
+      `SELECT * FROM "sera_demo"."transactions" WHERE "fromAddress" = $1 ORDER BY "createdAt" DESC LIMIT $2`,
       [fromAddress.toLowerCase(), limit],
     );
     return result.rows as Transaction[];
@@ -3879,7 +3886,7 @@ export async function listSubWallets(merchantId: string): Promise<SubWallet[]> {
   const pgPool = await getPostgresPool();
   if (pgPool) {
     const result = await pgPool.query(
-      `SELECT * FROM "sub_wallets" WHERE "merchantId" = $1 AND "status" = 'active' ORDER BY "createdAt" DESC`,
+      `SELECT * FROM "sera_demo"."sub_wallets" WHERE "merchantId" = $1 AND "status" = 'active' ORDER BY "createdAt" DESC`,
       [merchantId],
     );
     return result.rows as SubWallet[];
@@ -3925,7 +3932,7 @@ export async function listMerchantQrRequests(merchantId: string, chainId: number
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
     .slice(offset, offset + limit);
   const { rows } = await pool.query<MerchantQrRequest>(
-    'SELECT * FROM merchant_qr_requests WHERE "merchantId" = $1 AND "chainId" = $2 ORDER BY "createdAt" DESC, id DESC LIMIT $3 OFFSET $4',
+    'SELECT * FROM "sera_demo"."merchant_qr_requests" WHERE "merchantId" = $1 AND "chainId" = $2 ORDER BY "createdAt" DESC, id DESC LIMIT $3 OFFSET $4',
     [merchantId, chainId, limit, offset],
   );
   return rows;
@@ -3948,21 +3955,21 @@ export async function issueQrRequest(data: InsertMerchantQrRequest, intent?: Ins
   try {
     await client.query("BEGIN");
     const inserted = await client.query<MerchantQrRequest>(
-      'INSERT INTO merchant_qr_requests (id,"merchantId","chainId","receiverAddress","checkoutUrl",terms,"createdAt") VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,now())) ON CONFLICT (id) DO NOTHING RETURNING *',
+      'INSERT INTO "sera_demo"."merchant_qr_requests" (id,"merchantId","chainId","receiverAddress","checkoutUrl",terms,"createdAt") VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,now())) ON CONFLICT (id) DO NOTHING RETURNING *',
       [data.id, data.merchantId, data.chainId, data.receiverAddress, data.checkoutUrl, data.terms, data.createdAt ?? null],
     );
     let row = inserted.rows[0];
     if (!row) {
-      const original = await client.query<MerchantQrRequest>('SELECT * FROM merchant_qr_requests WHERE id = $1', [data.id]);
+      const original = await client.query<MerchantQrRequest>('SELECT * FROM "sera_demo"."merchant_qr_requests" WHERE id = $1', [data.id]);
       row = original.rows[0];
       if (!row) throw new Error("Payment request could not be read");
     } else if (intent) {
       const entries = Object.entries(intent).filter(([, value]) => value !== undefined);
       const names = entries.map(([key]) => q(key)).join(", ");
       const slots = entries.map((_, index) => "$" + (index + 1)).join(", ");
-      const result = await client.query(`INSERT INTO payment_intents (${names}) VALUES (${slots}) ON CONFLICT (id) DO NOTHING`, entries.map(([, value]) => value));
+      const result = await client.query(`INSERT INTO "sera_demo"."payment_intents" (${names}) VALUES (${slots}) ON CONFLICT (id) DO NOTHING`, entries.map(([, value]) => value));
       if (!result.rowCount) {
-        const existing = await client.query('SELECT 1 FROM payment_intents WHERE id = $1 AND "merchantId" = $2 AND "checkoutUrl" = $3', [intent.id, intent.merchantId, data.checkoutUrl]);
+        const existing = await client.query('SELECT 1 FROM "sera_demo"."payment_intents" WHERE id = $1 AND "merchantId" = $2 AND "checkoutUrl" = $3', [intent.id, intent.merchantId, data.checkoutUrl]);
         if (!existing.rowCount) throw new Error("Conflicting payment intent");
       }
     }

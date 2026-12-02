@@ -18,6 +18,7 @@ import { useMerchantBranding } from "./use-merchant-branding";
 import { formatUnits } from "viem";
 import { z } from "zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getSeraPublicErrorCode } from "@shared/demo/sera-errors";
 import type { WidgetNetwork } from "@shared/integration-widget";
 import { amountStringSchema, directCheckoutLimitMessage, exceedsDirectCheckoutLimit } from "@shared/demo/gateway";
 import { CopyValue } from "./CopyValue";
@@ -702,7 +703,7 @@ function WidgetForm({
             expiresAt,
             singleUse,
             signal: controller.signal,
-            payment: pay ? { coin: pay, amount: paymentAmount } : undefined,
+            payment: pay ? { coin: pay, amount: paymentAmount, quotedInput: rate.data?.payAmount } : undefined,
           }),
         };
         // Keep the retry ID until the server has acknowledged the request. A new form can then issue identical terms independently.
@@ -951,7 +952,7 @@ function WidgetForm({
                 />
                 {!pay ? (
                   <span className="si-checkout-amount">At checkout</span>
-                ) : fixedConversion && amountSide === "receive" && rate.isFetching && !rate.data ? (
+                ) : fixedConversion && amountSide === "receive" && rate.isPending && !rate.data ? (
                   <span
                     className="si-skeleton si-rate-loading"
                     role="status"
@@ -985,15 +986,16 @@ function WidgetForm({
               {largeInvoice && <p role="status" className="mt-2 text-sm text-amber-800">{pay && !conversion ? directCheckoutLimitMessage : "This amount requires a different Sera-supported token and an available conversion quote."}</p>}
               {fixedConversion && !amountIssue &&
                 (rate.isError ? (
-                  <button
-                    className="si-button"
-                    type="button"
-                    onClick={() => void rate.refetch()}
-                  >
-                    Rate unavailable · Retry
-                  </button>
+                  <div role="status">
+                    <p className="si-widget-error">{getSeraPublicErrorCode(rate.error) === "no_liquidity"
+                      ? `Sera can’t quote ${pay?.symbol} to ${first.symbol} for this amount. Choose another payment token or Any coins.`
+                      : rate.error.message}</p>
+                    <button className="si-button" type="button" onClick={() => void rate.refetch()}>
+                      Retry estimate
+                    </button>
+                  </div>
                 ) : rate.data && amount && customerAmount ? (
-                  <p className="si-widget-rate">Estimated at the current rate.</p>
+                  <p className="si-widget-rate">Estimate includes the network fee. The customer reviews a fresh quote at checkout.</p>
                 ) : null)}
             </div>
           )}

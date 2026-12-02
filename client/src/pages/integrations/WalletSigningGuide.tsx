@@ -19,7 +19,7 @@ export function WalletSigningGuide({ flow }: { flow: Flow }) {
         <li><strong>Create the key on your backend.</strong> Verify that the signed-in user owns the address. Send the signed fields to the same network’s <code>POST /api-keys</code> within five minutes of Sera’s timestamp. Seal the returned key and secret in an expiring HttpOnly cookie for that wallet and network. Return only the session status to the page.</li>
         <li><strong>Read the balance.</strong> The browser sends its session cookie to your backend. Your backend calls <code>GET /balances</code> with the lowercase owner address and <code>Authorization: Bearer api_key:api_secret</code>.</li>
       </ol>
-      <p>“Keep browsing” or a declined signature leaves wallet access off. Sepolia and Live each keep a separate key for this wallet in the same browser. On a switch or reload, try the saved key for the selected network first. If the signature times out or the key expires or is revoked, fetch fresh Sera time and offer to sign again. Clear the wallet cookies on logout.</p>
+      <p>“Keep browsing” or a declined signature leaves wallet access off. Sepolia and Live each keep a separate key for this wallet in the same browser. On a switch or reload, try the saved key for the selected network first. Before creating a key, confirm the browser can keep your session cookie. If cookies are blocked, explain how to enable them before asking for a signature. If the signature times out or the key expires or is revoked, fetch fresh Sera time and offer to sign again. Clear the wallet cookies on logout.</p>
       <details className="si-guide-notes">
         <summary>Key limit or a signature already used</summary>
         <p>{keyConflictGuidance}</p>

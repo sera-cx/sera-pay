@@ -20,6 +20,8 @@ import {
   invalidateWalletClobSession,
   replyToWalletClobRejection,
   issueWalletClobSession,
+  replyWalletSessionStatus,
+  manageWalletKey,
   readWalletClobCredential,
 } from "./clob-wallet-session";
 import { serializeSeraQuoteError } from "./sera-swap-quote";
@@ -64,6 +66,7 @@ const upstreams = {
 };
 
 const networkSchema = z.enum(widgetNetworks);
+const balanceQuery = z.strictObject({ owner_address: evmAddressSchema });
 
 const directCheckout = z.strictObject({
   txId: z.string().uuid(),
@@ -119,6 +122,11 @@ integrationWidgetRouter.use(
 const walletSessionInput = seraApiKeyGenerationInputSchema.pick({
   owner: true, action: true, timestamp: true, signature: true,
 }).extend({ label: seraApiKeyGenerationInputSchema.shape.label.default("SeraPay wallet access") }).strict();
+const manageKeyInput = walletSessionInput.omit({ label: true }).extend({
+  action: z.union([z.literal("list"), z.string().regex(/^revoke_(?!all$)[A-Za-z0-9_-]{1,93}$/)]),
+});
+
+const walletActionInput = z.union([walletSessionInput, manageKeyInput]);
 
 const invoiceLimit = rateLimit({
   windowMs: 60_000, limit: 20, standardHeaders: true, legacyHeaders: false,
@@ -161,23 +169,43 @@ integrationWidgetRouter.get("/:network/payment-history", readMerchantPaymentHist
 
 integrationWidgetRouter.post("/:network/invoices/preflight", invoiceLimit, demoInvoiceHandler(true));
 
-integrationWidgetRouter.post("/:network/wallet-session", async (req, res) => {
+integrationWidgetRouter.all("/:network/wallet-session", async (req, res) => {
   res.setHeader("Cache-Control", "private, no-store");
   const network = networkSchema.safeParse(req.params.network);
-  const input = walletSessionInput.safeParse(req.body);
-  if (!network.success || !input.success || (network.data === "sepolia" && !ENV.seraEnableTestnet)) {
-    res.status(400).json({ error: "Invalid wallet session network or request." });
+  if (!network.success || (network.data === "sepolia" && !ENV.seraEnableTestnet)) {
+    res.status(400).json({ error: "Invalid wallet session network." });
     return;
   }
+  const check = req.method === "GET";
+  if (!check && req.method !== "POST") {
+    res.setHeader("Allow", "GET, POST");
+    res.sendStatus(405);
+    return;
+  }
+  const input = check ? balanceQuery.safeParse(req.query) : walletActionInput.safeParse(req.body);
+  if (!input.success) {
+    res.status(400).json({ error: "Invalid wallet session request." });
+    return;
+  }
+  const data = input.data;
+  const owner = "owner_address" in data ? data.owner_address : data.owner;
   try {
     const identity = await verifyPrivyRequest(req);
-    await assertPrivyWalletOwnership(identity, input.data.owner);
+    await assertPrivyWalletOwnership(identity, owner);
   } catch (error) {
     sendPrivyAuthError(res, error);
     return;
   }
   try {
-    await issueWalletClobSession(req, res, network.data, input.data);
+    if ("owner_address" in data) {
+      replyWalletSessionStatus(req, res, network.data, owner);
+    } else if ("label" in data) {
+      await issueWalletClobSession(req, res, network.data, data);
+    } else {
+      const keys = await manageWalletKey(network.data, data);
+      if (keys) res.json({ ownerAddress: owner, network: network.data, keys });
+      else res.sendStatus(204);
+    }
   } catch (error) {
     const response = seraRouteErrorResponse(error);
     res.status(response.status).json(response.body);
@@ -529,8 +557,6 @@ for (const path of ["/transfer/send", "/tx/send"]) {
 integrationWidgetRouter.post("/:network/transfer", (req, res) => {
   void forwardWidgetRequest(req, res, "/transfer", transferRequest);
 });
-
-const balanceQuery = z.strictObject({ owner_address: evmAddressSchema });
 
 integrationWidgetRouter.get("/:network/balances", async (req, res) => {
   res.setHeader("Cache-Control", "private, no-store");

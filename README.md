@@ -77,13 +77,13 @@ pnpm start        # start built app
 
 ## Feature demo database
 
-Before enabling the integration demos, run the migration once against the release database using the deployment image and its configured `DATABASE_URL`:
+The server applies pending feature demo migrations to its configured `DATABASE_URL` before serving merchant profiles and payment links. Deployments that use a separate migration role can provision the schema in advance with the same release image.
 
 ```sh
 node scripts/migrate-feature-demos.mjs
 ```
 
-The migration creates the `sera_demo` schema and its own migration journal, tables and triggers. The database role running the command needs permission to create that schema. Re-running the command applies only pending demo migrations. Demo invoices, transactions and QR requests use their own storage. Existing merchant checkouts continue to use the original tables.
+The migration creates the `sera_demo` schema and its own migration journal, tables and triggers. Initial provisioning requires permission to create the schema. A runtime role using a pre-provisioned schema needs schema usage, journal read access, and access to demo tables. Startup and manual migrations share a transaction lock so replicas can start together. Demo invoices, transactions and QR requests use their own storage. Existing merchant checkouts continue to use the original tables.
 
 ## Storage
 

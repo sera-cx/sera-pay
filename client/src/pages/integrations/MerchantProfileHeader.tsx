@@ -13,7 +13,7 @@ export default function MerchantProfileHeader() {
   const data = profile.data;
   if (!data && profile.isError) {
     return <div className="si-store-header" role="status">
-      <span>Couldn’t load your store profile.</span>
+      <span>{profile.error?.message || "Couldn’t load your store profile."}</span>
       <button className="si-button" type="button" onClick={() => void profile.refetch()} disabled={profile.isFetching}>Retry</button>
     </div>;
   }

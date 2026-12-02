@@ -151,7 +151,7 @@ describe.each(widgetFlows)("%s guide entry", (flow) => {
       }[flow];
       expect(signing?.[1].toLowerCase()).toContain(publicStep);
       expect(prompt.toLowerCase()).toContain(publicStep);
-      for (const term of ["ManageApiKey", "/system/time", "/api-keys", "HttpOnly"]) {
+      for (const term of ["ManageApiKey", "/system/time", "/api-keys/list", "/api-keys/revoke", "Never revoke a key automatically", "HttpOnly"]) {
         expect(prompt).toContain(term);
       }
       for (const text of [prompt, WALLET_SIGNING]) {

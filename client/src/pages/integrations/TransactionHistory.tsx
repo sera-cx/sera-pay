@@ -288,8 +288,8 @@ function PagedHistory({
     message = (
       <>
         <p>
-          Sign a message to read this wallet’s orders on{" "}
-          {widgetNetworkConfig[network].name}.
+          {access.keyLimitReached ? "Review wallet access keys above to enable order history." :
+            "Sign a message to read this wallet’s orders on " + widgetNetworkConfig[network].name + "."}
         </p>
         {access.enableAccess ? (
           <button
@@ -305,9 +305,7 @@ function PagedHistory({
           >
             {access.enabling ? "Waiting for wallet…" : "Enable wallet access"}
           </button>
-        ) : (
-          <p>Reconnect your wallet to continue.</p>
-        )}
+        ) : !access.keyLimitReached && <p>Reconnect your wallet to continue.</p>}
         {access.setupError && <p role="alert">{access.setupError}</p>}
       </>
     );

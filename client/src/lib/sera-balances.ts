@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   enableSeraWalletAccess,
   finishPendingWalletLogout,
+  listSeraWalletKeys,
+  removeSeraWalletKey,
+  WalletKeyLimitError,
   type WalletProvider,
 } from "./sera-wallet-access";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -134,54 +137,87 @@ export function useSeraBalances(
     };
   }, [scope]);
 
-  async function enableAccess() {
-    if (
-      !network ||
-      !owner ||
-      !session.getAccessToken ||
-      !session.getWalletProvider ||
-      active.current
-    )
-      return;
+  const [recoveryNote, setRecoveryNote] = useState({ scope: "", message: "" });
+  const limitQueryKey = ["wallet-key-limit", network, owner];
+  const limitStorageKey = "serapay:wallet-key-limit:" + scope;
+  const limit = useQuery({
+    queryKey: limitQueryKey, enabled: false, staleTime: Infinity,
+    initialData: () => { try { return sessionStorage.getItem(limitStorageKey) === "1"; } catch { return false; } },
+  });
+  function rememberLimit(reached: boolean) {
+    client.setQueryData(limitQueryKey, reached);
+    try {
+      if (reached) sessionStorage.setItem(limitStorageKey, "1");
+      else sessionStorage.removeItem(limitStorageKey);
+    } catch { /* Keep the state in memory when browser storage is unavailable. */ }
+  }
+  const keyLimitReached = limit.data === true && query.data === null;
+  useEffect(() => {
+    if (limit.data && query.isSuccess && query.data !== null) rememberLimit(false);
+  }, [scope, limit.data, query.isSuccess, query.data]);
+
+  async function runAccess<T>(work: (input: Parameters<typeof listSeraWalletKeys>[0]) => Promise<T>): Promise<T | undefined> {
+    if (!network || !owner || !session.getAccessToken || !session.getWalletProvider || active.current) return;
     const request = new AbortController();
     active.current = request;
     setSetup({ scope, pending: true, error: "" });
     try {
       const provider = await session.getWalletProvider(network === "sepolia" ? 11155111 : 1, request.signal);
       request.signal.throwIfAborted();
-      await enableSeraWalletAccess(
-        network,
-        owner,
-        provider,
-        session.getAccessToken,
-        request.signal,
-      );
-      // Confirm that the browser returns the sealed credential on a fresh
-      // balance request before treating this wallet and network as enabled.
+      const value = await work({ network, owner, provider, getAccessToken: session.getAccessToken, signal: request.signal });
       request.signal.throwIfAborted();
-      const refreshed = await query.refetch({ throwOnError: true });
-      request.signal.throwIfAborted();
-      if (refreshed.data === null) {
-        const chain = network === "sepolia" ? "Sepolia" : "Ethereum mainnet";
-        throw new Error(`Sera could not use the saved wallet access on ${chain}. Check that this site can store cookies and retry.`);
-      }
-      void client.invalidateQueries({ queryKey: ["/merchant/sera-config"] });
-      if (!request.signal.aborted)
-        setSetup({ scope, pending: false, error: "" });
+      setSetup({ scope, pending: false, error: "" });
+      return value;
     } catch (error) {
       if (!request.signal.aborted) {
-        setSetup({
-          scope,
-          pending: false,
-          error:
-            error instanceof Error
-              ? error.message
-              : "Unable to enable wallet access.",
-        });
+        if (error instanceof WalletKeyLimitError) rememberLimit(true);
+        setSetup({ scope, pending: false, error: error instanceof WalletKeyLimitError ? "" :
+          error instanceof Error ? error.message : "Unable to update wallet access." });
       }
     } finally {
       if (active.current === request) active.current = null;
     }
+  }
+
+  async function enableAccess() {
+    if (keyLimitReached) return;
+    setRecoveryNote({ scope, message: "" });
+    await runAccess(async input => {
+      await enableSeraWalletAccess(input.network, input.owner, input.provider, input.getAccessToken, input.signal);
+      input.signal.throwIfAborted();
+      // Cancel a balance read started before this session was saved.
+      await client.cancelQueries({ queryKey: ["widget-balances", input.network, input.owner], exact: true });
+      const refreshed = await query.refetch({ throwOnError: true });
+      input.signal.throwIfAborted();
+      if (refreshed.data === null) {
+        const chain = input.network === "sepolia" ? "Sepolia" : "Ethereum mainnet";
+        throw new Error(`Sera could not use the saved wallet access on ${chain}. Check that this site can store cookies and retry.`);
+      }
+      rememberLimit(false);
+      void client.invalidateQueries({ queryKey: ["/merchant/sera-config"] });
+    });
+  }
+
+  async function listKeys() {
+    return runAccess(async input => {
+      const keys = await listSeraWalletKeys(input);
+      input.signal.throwIfAborted();
+      if (keys.length < 10) {
+        setRecoveryNote({ scope, message: "A key slot is available. Enable balances to save access in this browser." });
+        rememberLimit(false);
+      }
+      return keys;
+    });
+  }
+
+  async function removeKey(id: string) {
+    return runAccess(async input => {
+      await removeSeraWalletKey(input, id);
+      input.signal.throwIfAborted();
+      setRecoveryNote({ scope, message: "Key removed. Enable balances to save a new key in this browser." });
+      rememberLimit(false);
+      return true;
+    });
   }
 
   return {
@@ -191,8 +227,19 @@ export function useSeraBalances(
     hasWalletAccess: owner && network && query.isSuccess ? query.data !== null : undefined,
     owner,
     network,
+    keyLimitReached,
+    listKeys,
+    removeKey,
+    recoveryNote: recoveryNote.scope === scope ? recoveryNote.message : "",
+    cancelKeyReview: () => {
+      if (active.current) {
+        active.current.abort();
+        active.current = null;
+        setSetup({ scope, pending: false, error: "" });
+      }
+    },
     enableAccess:
-      session.getWalletProvider && session.getAccessToken && owner
+      !keyLimitReached && session.getWalletProvider && session.getAccessToken && owner
         ? enableAccess
         : undefined,
     enabling: setup.scope === scope && setup.pending,

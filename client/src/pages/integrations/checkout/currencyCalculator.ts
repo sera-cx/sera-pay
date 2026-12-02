@@ -179,6 +179,25 @@ export async function getCurrencyRate(from: string, to: string, chainId?: number
   return { from: source, to: target, rate: Number(data.rate), source: String(data.source || "sera") };
 }
 
+export type PaymentEstimate = { payAmount: string; maximumPayAmount: string; receiveAmount: string };
+
+export async function getPaymentEstimate(
+  payCoin: string, receiveCoin: string, side: "pay" | "receive", amount: string, chainId: number,
+  signal?: AbortSignal,
+): Promise<PaymentEstimate> {
+  const response = await fetch("/api/integration-demo/payment/estimate", {
+    method: "POST", headers: { "Content-Type": "application/json" }, signal,
+    body: JSON.stringify({ payCoin, receiveCoin, side, amount, chainId }),
+  });
+  const data = await response.json().catch(() => null);
+  const amountIsValid = (value: unknown) => typeof value === "string" && /^\d+(?:\.\d{1,6})?$/.test(value) && /[1-9]/.test(value);
+  if (!response.ok || !amountIsValid(data?.payAmount) || !amountIsValid(data?.receiveAmount) || !amountIsValid(data?.maximumPayAmount)) {
+    const errorCode = getSeraPublicErrorCode(data) ?? "sera_unavailable";
+    throw Object.assign(new Error(getSeraPublicErrorMessage(errorCode)), { errorCode, status: response.status });
+  }
+  return data;
+}
+
 export interface ConversionMinimum {
   /** Smallest amount of this token Sera will accept as the input of a trade. */
   amount: number;
