@@ -23,6 +23,8 @@ export function useMerchantBranding() {
       signal,
       cache: "no-store",
     });
+    if (response.status === 503 && !fields)
+      throw new Error("Store profiles are temporarily unavailable. Try again shortly.");
     if (!response.ok) {
       const detail = await response.json().catch(() => null);
       const message = typeof detail?.error === "string" && detail.error.length < 200 && !/[<>]/.test(detail.error) ? detail.error : null;

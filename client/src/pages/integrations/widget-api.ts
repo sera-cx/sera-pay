@@ -645,7 +645,7 @@ export async function createDemoInvoice({
   expiresAt?: number;
   singleUse: boolean;
   signal: AbortSignal;
-  payment?: { coin: WidgetToken; amount?: string };
+  payment?: { coin: WidgetToken; amount?: string; quotedInput?: string };
 }) {
   const chainId = widgetNetworkConfig[network].chainId;
   const receiver = widgetReceiver(owner);
@@ -682,31 +682,25 @@ export async function createDemoInvoice({
       body: JSON.stringify({ ...body, owner }),
       signal,
     });
-    if (
-      !response.ok &&
-      response.status !== 401 &&
-      path === invoicePath + "/preflight"
-    ) {
-      const data = await response.json().catch(() => null);
-      throw new Error(getSeraPublicErrorMessage(getSeraPublicErrorCode(data)));
-    }
-    if (response.status === 503) {
+    if (!response.ok) {
       const problem = await response.json().catch(() => null);
+      if (response.status === 401) throw new Error("Your session expired. Log in again.");
+      if (response.status === 403) throw new Error("This merchant wallet cannot receive this payment.");
+      if (response.status === 429) throw new Error("Too many payment link requests. Wait a moment and try again.");
       if (problem?.errorCode === "single_use_link_storage_limit") {
         throw new Error("This single-use link is too long for this checkout. Shorten the reference or contact the site operator.");
       }
-      throw new Error("The payment link service is temporarily unavailable. Try again shortly.");
+      if (problem?.errorCode === "screening_unavailable") {
+        throw new Error("The receiving wallet could not be verified. Try again shortly.");
+      }
+      const seraCode = getSeraPublicErrorCode(problem);
+      if (seraCode) throw new Error(getSeraPublicErrorMessage(seraCode));
+      if (response.status >= 500) {
+        throw new Error("The payment link service is temporarily unavailable. Keep your details and try again shortly.");
+      }
+      if (response.status === 409) throw new Error("The invoice terms have changed. Review the form again.");
+      throw new Error("The payment link details could not be accepted. Check the form and try again.");
     }
-    if (!response.ok)
-      throw new Error(
-        response.status === 401
-          ? "Your session expired. Log in again."
-          : response.status === 403
-            ? "This merchant wallet cannot receive this payment."
-            : response.status === 409
-              ? "The invoice terms have changed. Review the form again."
-              : "The payment link could not be created. Review the amount and try again.",
-      );
     return response.json();
   }
   if (conversion && payUnits && units) {
@@ -715,7 +709,7 @@ export async function createDemoInvoice({
         receiverAddress: receiver,
         payCoin: payment.coin.symbol,
         receiveCoin: coin.symbol,
-        estimatedPayAmount: payUnits.amount,
+        estimatedPayAmount: payment.quotedInput ?? payUnits.amount,
         receiveAmount: units.amount,
         chainId,
       },

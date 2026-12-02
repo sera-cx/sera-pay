@@ -244,7 +244,7 @@ export function TokenPicker({
                   ? <button type="button" className="si-enable-balances" disabled={holdings.enabling} onClick={() => { setOpen(false); void holdings.enableAccess?.(); }}>
                       {holdings.enabling ? "Connecting…" : "Enable balances for this network"}
                     </button>
-                  : "Reconnect your wallet to enable balances"
+                  : holdings.keyLimitReached ? "Review wallet access keys to enable balances" : "Reconnect your wallet to enable balances"
                 : status === "unavailable"
                 ? showVault
                   ? "Vault balance unavailable"

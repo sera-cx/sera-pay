@@ -14,6 +14,10 @@ const checkoutLimit = rateLimit({
   message: { error: "Too many payment requests. Please try again shortly." },
 });
 integrationDemoRouter.use(["/payment/create", "/payment/swap/quote", "/payment/swap/submit"], checkoutLimit);
+integrationDemoRouter.use("/payment/estimate", rateLimit({
+  windowMs: 60_000, limit: 40, standardHeaders: true, legacyHeaders: false,
+  message: { errorCode: "sera_rate_limited" },
+}));
 integrationDemoRouter.use(integrationWidgetRouter);
 integrationDemoRouter.use(paymentRouter);
 

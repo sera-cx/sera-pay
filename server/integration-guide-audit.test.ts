@@ -519,9 +519,10 @@ describe("Swap guide audit", () => {
       { EncryptJWT, jwtDecrypt, parseCookies, process: { env: {
         NODE_ENV: "production", COOKIE_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
       } } },
-      "return { authenticatedOwner, walletBearer, cookieKey, audience, cookieName, cookieOptions };",
+      "return { authenticatedOwner, walletBearer, cookieKey, audience, cookieName, cookieOptions, cookiesReady, requestCredential, probeName };",
     );
 
+    let cookiesAllowed = true;
     let createConflict: string | null = null;
     let failure: "revoked" | "temporarily unavailable" | null = null;
     const upstream = async (url: string, options: RequestInit) => {
@@ -583,6 +584,10 @@ describe("Swap guide audit", () => {
         set: vi.fn().mockReturnThis(),
         cookie(name: string, sealed: string, options: object) {
           expect(options).toMatchObject({ secure: true, httpOnly: true, sameSite: "lax" });
+          if (name === setup.probeName) {
+            if (cookiesAllowed) cookies.set(name, sealed);
+            return;
+          }
           expect(name).toBe(setup.cookieName(network, ownerAddress));
           expect(sealed).not.toContain(network + "-secret");
           cookies.set(name, sealed);
@@ -606,12 +611,16 @@ describe("Swap guide audit", () => {
     const visit = (selectedNetwork: Network) => run(WALLET_SIGNING, {
       selectedNetwork, owner, wallet: signer, getAccessToken: async () => "app-login", fetch: localFetch,
     }, "return snapshot.balances[0].wallet_balance;");
+    cookiesAllowed = false;
+    await expect(visit("sepolia")).rejects.toThrow("Allow this site to save cookies");
+    expect(signer.signTypedData).not.toHaveBeenCalled();
+    cookiesAllowed = true;
     expect(await visit("sepolia")).toBe("11");
     expect(await visit("live")).toBe("77");
     expect(await visit("sepolia")).toBe("11");
     expect(await visit("live")).toBe("77");
     expect(signer.signTypedData).toHaveBeenCalledTimes(2);
-    expect(cookies.size).toBe(2);
+    expect(issuedCookies).toBe(2);
     const isolated = (network: Network, target: string, value?: string) =>
       setup.walletBearer({ headers: { cookie: setup.cookieName(network, target) + "=" + value } }, network, target);
     const sepoliaSealed = cookies.get(setup.cookieName("sepolia", ownerAddress));
@@ -631,7 +640,7 @@ describe("Swap guide audit", () => {
       credentials: "same-origin", headers: { Authorization: "Bearer app-login" },
     });
     expect(stale.status).toBe(409);
-    expect(await stale.json()).toEqual({ code: "CLOB_CREDENTIAL_REQUIRED" });
+    expect(await stale.json()).toEqual({ code: "CLOB_CREDENTIAL_REQUIRED", cookiesReady: true });
     expect(await visit("live")).toBe("77");
     signer.switchChain.mockRejectedValueOnce(new Error("Switch declined"));
     await expect(visit("sepolia")).rejects.toThrow("Switch declined");

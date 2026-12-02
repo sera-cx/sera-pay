@@ -4,7 +4,14 @@ export const typedDataSigningGuidance = "Use the connected wallet’s viem signT
 
 export const apiOriginGuidance = "Have the browser call your own backend on the same origin. For public signing settings, expose a read-only handler that fetches GET /config and GET /system/time from the selected Sera host without a credential. Allowlist the network and upstream paths. Keep private CLOB calls on your backend.";
 
-export const keyConflictGuidance = "A wallet can have 10 active API keys. If key creation reports that limit, use a browser already enabled for this wallet and network, or let the owner review their active keys and revoke one they no longer use. Never revoke a key automatically. If Sera specifically says the signature was already used, fetch a new server timestamp and offer a fresh signature. An unexplained HTTP 409 should keep access off without another automatic signing request.";
+export const keyLimitRecovery = {
+  limit: "Each wallet can have 10 active API keys per network. At the limit, the owner can keep using an enabled browser. To enable a new one, they can reset all keys or remove one unused key.",
+  reset: "Resetting all keys takes two gas-free signatures. Before the first, show the wallet and network. Explain that apps and browsers using those keys will lose access. When the owner confirms, sign ManageApiKey with action=revoke_all and send it to POST /api-keys/revoke-all.",
+  replace: "After Sera confirms the reset, fetch fresh Sera time and sign action=create for POST /api-keys. Save the new key for this wallet and network. If the owner declines this second signature, retry only creation. If a reset response is lost, check the signed key list before continuing.",
+  single: "To free just one slot, sign action=list for POST /api-keys/list. Let the owner select and confirm an unused key. Sign action=revoke_<api_key> and send the selected ID as api_key to POST /api-keys/revoke.",
+  conflict: "Never revoke a key automatically. If Sera reports a reused signature, offer a fresh signature for the intended action. For any other HTTP 409, show the error and preserve the current keys.",
+};
+export const keyConflictGuidance = Object.values(keyLimitRecovery).join(" ");
 
 export const flowAccess = {
   swap: {

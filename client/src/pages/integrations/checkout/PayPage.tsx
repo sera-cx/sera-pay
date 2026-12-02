@@ -17,7 +17,7 @@ import { ChevronDown, Clock3, Wallet } from "lucide-react";
 import { type Stablecoin } from "./stablecoins";
 import { verifyCheckoutLink, decodeCheckoutPayload, swapWalletDeposit, getCrossCurrencyReceiveLabel, isQuoteStaleError, LIVE_PAYMENT_CHAIN_ID, parseAmountToRaw, PaymentApiError, paymentFailureMessage, readPaymentApiJson, seraRateErrorMessage, TEST_PAYMENT_CHAIN_ID, type PaymentRequest } from "./payment";
 import { buildClientAppUrl } from "@/lib/app-url";
-import { getCurrencyRate, loadSeraCurrencies, type SeraCurrency } from "./currencyCalculator";
+import { getCurrencyRate, getPaymentEstimate, loadSeraCurrencies, type SeraCurrency } from "./currencyCalculator";
 import { formatDecimalAmount, limitDecimalPlaces, normalizeDecimalAmountText } from "@/lib/decimalInput";
 import { SeraPayHeader } from "@/components/SeraPayHeader";
 import { StablecoinLogo } from "../StablecoinLogo";
@@ -171,6 +171,17 @@ async function totalOrderItemsInCoin(
   const amount = formatDecimalAmount(total, Math.min(6, target.decimals));
   if (!amount || Number(amount) <= 0) throw new PaymentApiError(422, "amount_below_min");
   return { amount, convertedCoins: Array.from(convertedCoins) };
+}
+
+async function estimateOrderPayment(
+  items: Array<{ p: string; q: number; c?: string }>, receive: Stablecoin, pay: Stablecoin, chainId: number,
+) {
+  // First value the items in the invoice denomination, then quote the actual payer's whole basket.
+  const receiveTotal = await totalOrderItemsInCoin(items, receive.symbol, receive, chainId);
+  if (pay.symbol === receive.symbol) return { receiveTotal, payTotal: receiveTotal, quotedInput: receiveTotal.amount };
+  const estimate = await getPaymentEstimate(pay.symbol, receive.symbol, "receive", receiveTotal.amount, chainId);
+  const convertedCoins = Array.from(new Set([...receiveTotal.convertedCoins, receive.symbol]));
+  return { receiveTotal, payTotal: { amount: estimate.maximumPayAmount, convertedCoins }, quotedInput: estimate.payAmount };
 }
 
 function TokenIcon({ symbol, size = 36 }: { symbol: string; size?: number }) {
@@ -483,12 +494,9 @@ function writePersistedSeraSwapAttempt(attempt: PersistedSeraSwapAttempt | null)
   }
 }
 
-function estimatedPayAmount(amount: string, rate: number, decimals: number) {
-  const converted = Number(amount) * rate;
-  const precision = Math.min(decimals, converted >= 1 ? 2 : 6);
-  const formatted = formatDecimalAmount(converted, precision);
-  if (!formatted || Number(formatted) <= 0) throw new PaymentApiError(422, "amount_below_min");
-  return formatted;
+function estimateRateLabel(receiveCoin: string, payCoin: string, received: string, maximumPaid: string) {
+  const rate = Number(maximumPaid) / Number(received);
+  return `1 ${receiveCoin} ≈ ${rate.toLocaleString(undefined, { maximumSignificantDigits: 6 })} ${payCoin}`;
 }
 
 function matchesCheckoutToken(coin: Stablecoin, pin?: PaymentRequest["receiveToken"]) {
@@ -565,7 +573,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
   }
 
   // Rate-changed confirmation
-  const [changedRate, setChangedRate] = useState<{ previous: string; current: string; coin: string } | null>(null);
+  const [changedRate, setChangedRate] = useState<{ previous: string; current: string; quotedInput: string; coin: string } | null>(null);
 
   // i18n
   const [locale] = useState(() => detectLocale());
@@ -609,10 +617,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
     (async () => {
       try {
         const targetCoin = selectedCoin.symbol;
-        const [payTotal, receiveTotal] = await Promise.all([
-          totalOrderItemsInCoin(orderItems, req.receiveCoin, selectedCoin, chainId),
-          totalOrderItemsInCoin(orderItems, req.receiveCoin, receiveToken, chainId),
-        ]);
+        const { payTotal, receiveTotal } = await estimateOrderPayment(orderItems, receiveToken, selectedCoin, chainId);
         if (cancelled) return;
         const previousCoin = orderPaymentCoinRef.current;
         orderPaymentCoinRef.current = targetCoin;
@@ -833,7 +838,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
   }, [chainId, req, restoredSwap?.payCoin, registryReload, linkClosed, fixedAboveDirectLimit]);
 
   // Fetch FX rate
-  const fetchRate = useCallback(async (receiveCoin: string, payCoin: string, amount: string, rateChainId: number, payDecimals: number) => {
+  const fetchRate = useCallback(async (receiveCoin: string, payCoin: string, amount: string, rateChainId: number) => {
     const requestId = ++payRateRequestRef.current;
     setRateError("");
     if (payCoin === receiveCoin) {
@@ -845,10 +850,10 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
     }
     setRateLoading(true);
     try {
-      const { rate } = await getCurrencyRate(receiveCoin, payCoin, rateChainId);
+      const estimate = await getPaymentEstimate(payCoin, receiveCoin, "receive", amount, rateChainId);
       if (requestId !== payRateRequestRef.current) return;
-      setPayAmount(estimatedPayAmount(amount, rate, payDecimals));
-      setDisplayRate(`1 ${receiveCoin} ≈ ${rate >= 1 ? rate.toLocaleString(undefined, { maximumFractionDigits: 4 }) : rate.toFixed(6)} ${payCoin}`);
+      setPayAmount(estimate.maximumPayAmount);
+      setDisplayRate(estimateRateLabel(receiveCoin, payCoin, amount, estimate.maximumPayAmount));
       setRateExpiry(Date.now() + RATE_TTL_SECONDS * 1000);
       setCountdown(RATE_TTL_SECONDS);
     } catch (error) {
@@ -877,7 +882,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
     if (!hasOrderItems) {
       setPayAmount(null);
       if (merchantAmount && merchantCoin && paySymbol && payDecimals !== undefined) {
-        void fetchRate(merchantCoin, paySymbol, merchantAmount, chainId, payDecimals);
+        void fetchRate(merchantCoin, paySymbol, merchantAmount, chainId);
       }
     }
     return () => { payRateRequestRef.current++; };
@@ -893,7 +898,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
       if (req?.orderItems?.length && selectedCoin) {
         setRateRefreshKey(value => value + 1);
       } else if (req?.receiveCoin && selectedCoin && req.amount) {
-        void fetchRate(req.receiveCoin, selectedCoin.symbol, req.amount, chainId, selectedCoin.decimals);
+        void fetchRate(req.receiveCoin, selectedCoin.symbol, req.amount, chainId);
       }
     }, 1000);
     return () => clearInterval(interval);
@@ -1661,10 +1666,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
       const requestId = ++payRateRequestRef.current;
       setRateLoading(true);
       try {
-        const [payTotal, receiveTotal] = await Promise.all([
-          totalOrderItemsInCoin(req.orderItems, req.receiveCoin, selectedCoin, chainId),
-          totalOrderItemsInCoin(req.orderItems, req.receiveCoin, receiveToken, chainId),
-        ]);
+        const { payTotal, receiveTotal, quotedInput } = await estimateOrderPayment(req.orderItems, receiveToken, selectedCoin, chainId);
         if (requestId !== payRateRequestRef.current) return;
         const minimumPayNum = parseDisplayAmount(payTotal.amount);
         const chosenPayAmount = normalizeDecimalAmountText((payAmount || payTotal.amount).replace(/,/g, ""));
@@ -1673,18 +1675,29 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
           setAmountError(`Minimum amount is ${payTotal.amount} ${selectedCoin.symbol}`);
           return;
         }
-        const receiveTotalNum = parseDisplayAmount(receiveTotal.amount);
-        const finalReceiveAmount =
-          chosenPayNum > minimumPayNum && minimumPayNum > 0 && Number.isFinite(receiveTotalNum) && receiveTotalNum > 0
-            ? (formatDecimalAmount((chosenPayNum / minimumPayNum) * receiveTotalNum, Math.min(6, receiveToken.decimals)) || receiveTotal.amount)
-            : receiveTotal.amount;
+        let finalReceiveAmount = receiveTotal.amount;
+        let input = quotedInput;
+        if (chosenPayNum > minimumPayNum) {
+          if (selectedCoin.symbol === receiveToken.symbol) {
+            input = finalReceiveAmount = chosenPayAmount;
+          } else {
+            const tip = await getPaymentEstimate(selectedCoin.symbol, receiveToken.symbol, "pay", chosenPayAmount, chainId);
+            const review = await getPaymentEstimate(selectedCoin.symbol, receiveToken.symbol, "receive", tip.receiveAmount, chainId);
+            if (requestId !== payRateRequestRef.current) return;
+            if (Number(review.maximumPayAmount) > chosenPayNum || Number(review.receiveAmount) < Number(receiveTotal.amount)) {
+              throw new PaymentApiError(409, "quote_expired");
+            }
+            input = review.payAmount;
+            finalReceiveAmount = review.receiveAmount;
+          }
+        }
         setOrderMinimumPayAmount(payTotal.amount);
         setPayAmount(chosenPayAmount);
         setReceiveAmount(finalReceiveAmount);
         setUnifiedAmount(`${payTotal.convertedCoins.length ? "~" : ""}${payTotal.amount}`);
         setUnifiedCoin(selectedCoin.symbol);
         setUnifiedNote(payTotal.convertedCoins.length ? `Includes ${payTotal.convertedCoins.join(", ")} converted at live rate` : null);
-        await executePay(chosenPayAmount, finalReceiveAmount);
+        await executePay(input, finalReceiveAmount);
       } catch (error) {
         if (requestId !== payRateRequestRef.current) return;
         setRateError(seraRateErrorMessage(error));
@@ -1703,20 +1716,20 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
     setRateLoading(true);
     setRateError("");
     try {
-      const { rate } = await getCurrencyRate(req.receiveCoin, selectedCoin.symbol, chainId);
+      const estimate = await getPaymentEstimate(selectedCoin.symbol, req.receiveCoin, "receive", req.amount, chainId);
       if (requestId !== payRateRequestRef.current) return;
-      const current = estimatedPayAmount(req.amount, rate, selectedCoin.decimals);
+      const current = estimate.maximumPayAmount;
       const previous = Number(payAmount);
       const changePct = Math.abs((Number(current) - previous) / previous) * 100;
       if (changePct > 0.5) {
-        setChangedRate({ previous: payAmount, current, coin: selectedCoin.symbol });
+        setChangedRate({ previous: payAmount, current, quotedInput: estimate.payAmount, coin: selectedCoin.symbol });
         setPayAmount(current);
-        setDisplayRate(`1 ${req.receiveCoin} ≈ ${rate >= 1 ? rate.toLocaleString(undefined, { maximumFractionDigits: 4 }) : rate.toFixed(6)} ${selectedCoin.symbol}`);
+        setDisplayRate(estimateRateLabel(req.receiveCoin, selectedCoin.symbol, req.amount, current));
         setRateExpiry(Date.now() + RATE_TTL_SECONDS * 1000);
         setCountdown(RATE_TTL_SECONDS);
         return;
       }
-      await executePay(current);
+      await executePay(estimate.payAmount);
     } catch (error) {
       if (requestId !== payRateRequestRef.current) return;
       setPayAmount(null);
@@ -2058,7 +2071,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
           <p>{rateError}</p>
           <button type="button" className="si-button mt-2" onClick={() => {
             if (hasOrderItems) setRateRefreshKey(value => value + 1);
-            else if (req?.amount && selectedCoin) void fetchRate(req.receiveCoin, selectedCoin.symbol, req.amount, chainId, selectedCoin.decimals);
+            else if (req?.amount && selectedCoin) void fetchRate(req.receiveCoin, selectedCoin.symbol, req.amount, chainId);
           }}>Retry estimate</button>
         </div>}
         {(directLimit || (fixedAboveDirectLimit && !selectedCoin)) &&
@@ -2267,7 +2280,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
           coin={changedRate.coin}
           onAccept={async () => {
             setChangedRate(null);
-            if (rateExpiry && Date.now() < rateExpiry) await executePay(changedRate.current);
+            if (rateExpiry && Date.now() < rateExpiry) await executePay(changedRate.quotedInput);
             else await handlePay();
           }}
           onCancel={() => {

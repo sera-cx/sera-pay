@@ -69,7 +69,7 @@ async function requestSera(base, path, { body, bearer } = {}) {
     let code = payload?.detail?.error_code ?? payload?.detail?.code ?? payload?.error_code;
     if (path === "/api-keys" && response.status === 409) {
       const detail = payload?.detail;
-      if (typeof detail === "string" && /^Maximum 10 API keys per wallet[.]/i.test(detail)) code = "key_limit";
+      if (typeof detail === "string" && /^Maximum 10 API keys per wallet\\b/i.test(detail)) code = "key_limit";
       else if (detail === "Signature already used") code = "signature_used";
     }
     throw Object.assign(new Error("Sera request failed"), {
@@ -117,6 +117,15 @@ async function enableIfNeeded() {
   if (current.status !== 409 || problem?.code !== "CLOB_CREDENTIAL_REQUIRED")
     throw new Error("Check your login and try the balance request again");
 
+  if (!problem.cookiesReady) {
+    const retry = await read();
+    if (retry.ok) return retry.json();
+    const state = await retry.json().catch(() => null);
+    if (retry.status !== 409 || state?.code !== "CLOB_CREDENTIAL_REQUIRED")
+      throw new Error("Check your login and try the balance request again");
+    if (!state.cookiesReady) throw new Error("Allow this site to save cookies before enabling balances");
+  }
+
   const settings = await fetch(walletPath + "/signing-context", {
     credentials: "omit", cache: "no-store", redirect: "error",
   });
@@ -145,7 +154,7 @@ async function enableIfNeeded() {
   if (!opened.ok) {
     const problem = await opened.json().catch(() => null);
     if (problem?.code === "key_limit")
-      throw new Error("Use a browser already enabled for this wallet and network, or review your active Sera keys.");
+      throw Object.assign(new Error("Use a browser already enabled for this wallet and network, reset all its keys, or remove one unused key."), { code: "key_limit" });
     if (problem?.code === "signature_used")
       throw new Error("This signature was already used. Choose Enable again to sign a fresh message.");
     throw new Error("Wallet access was not enabled");
@@ -172,6 +181,15 @@ if (cookieKey.length !== 32) throw new Error("Configure a 32-byte cookie encrypt
 const cookieName = (network, owner) => "sera_wallet_" + network + "_" + owner;
 const audience = network => "sera-clob:" + network;
 const cookieOptions = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/" };
+
+// This first-party marker checks cookie support before a new key uses one of the wallet's slots.
+const probeName = "sera_wallet_cookie_check";
+const cookiesReady = request => parseCookies(request.headers.cookie ?? "")[probeName] === "1";
+function requestCredential(request, response) {
+  const ready = cookiesReady(request);
+  if (!ready) response.cookie(probeName, "1", { ...cookieOptions, maxAge: 300000 });
+  return response.status(409).json({ code: "CLOB_CREDENTIAL_REQUIRED", cookiesReady: ready });
+}
 
 // Populate request.auth.walletAddresses using your verified login middleware.
 // Include only addresses proven to belong to this session (embedded or external).
@@ -202,6 +220,8 @@ const network = request.params.network;
 const sera = seraFor(network);
 const { owner, action, timestamp, signature } = request.body;
 const sessionOwner = authenticatedOwner(request, owner);
+if (!cookiesReady(request))
+  return response.set("Cache-Control", "private, no-store").status(409).json({ code: "cookies_required" });
 if (action !== "create" || !Number.isSafeInteger(timestamp) || timestamp <= 0 ||
     typeof signature !== "string" || !/^0x(?:[0-9a-f]{2})+$/i.test(signature)) {
   throw new Error("Invalid key request");
@@ -238,7 +258,7 @@ const owner = authenticatedOwner(request, request.query.owner_address);
 const bearer = await walletBearer(request, network, owner);
 response.set("Cache-Control", "private, no-store");
 if (!bearer) {
-  response.status(409).json({ code: "CLOB_CREDENTIAL_REQUIRED" });
+  requestCredential(request, response);
 } else {
   try {
     const snapshot = await sera("/balances?owner_address=" + owner + "&include_zero=true", { bearer });
@@ -253,7 +273,7 @@ if (!bearer) {
     const otherOwner = check?.valid === true && /^0x[0-9a-f]{40}$/i.test(check.owner_address)
       && check.owner_address.toLowerCase() !== owner;
     if (check?.valid === false || otherOwner) {
-      response.status(409).json({ code: "CLOB_CREDENTIAL_REQUIRED" });
+      requestCredential(request, response);
     } else {
       response.status(503).json({ code: "BALANCES_UNAVAILABLE" });
     }
