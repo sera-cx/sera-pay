@@ -1,0 +1,209 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  enableSeraWalletAccess,
+  finishPendingWalletLogout,
+  type WalletProvider,
+} from "./sera-wallet-access";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { WidgetNetwork } from "@shared/integration-widget";
+import {
+  widgetBalancesSchema,
+  balanceUpstreamTimeoutMs,
+} from "@shared/widget-balances";
+
+export type BalanceStatus =
+  | "guest"
+  | "loading"
+  | "ready"
+  | "unavailable"
+  | "credential-required";
+class WalletBalanceReadError extends Error {}
+const emptyBalances: ReadonlyMap<string, bigint> = new Map();
+
+export function useSeraBalances(
+  network: WidgetNetwork | null,
+  session: {
+    walletAddress?: string | null;
+    ready: boolean;
+    authenticated: boolean;
+    getAccessToken?: () => Promise<string | null>;
+    getWalletProvider?: (chainId: number, signal?: AbortSignal) => Promise<WalletProvider>;
+  },
+) {
+  const owner =
+    session.ready && session.authenticated
+      ? session.walletAddress?.toLowerCase()
+      : undefined;
+  const client = useQueryClient();
+  const query = useQuery({
+    queryKey: ["widget-balances", network, owner],
+    enabled: session.ready && session.authenticated && !!owner && !!network,
+    queryFn: async ({ signal }) => {
+      await finishPendingWalletLogout();
+      const bearer = await session.getAccessToken?.();
+      if (!network || !owner || !bearer)
+        throw new Error("Wallet session unavailable.");
+      const response = await fetch(
+        `/api/integration-demo/${network}/balances?owner_address=${owner}`,
+        {
+          headers: { Accept: "application/json", Authorization: `Bearer ${bearer}` },
+          credentials: "same-origin",
+          signal: AbortSignal.any([
+            signal,
+            AbortSignal.timeout(balanceUpstreamTimeoutMs + 10_000),
+          ]),
+        },
+      );
+      if (response.status === 409) {
+        const error = await response.json().catch(() => null);
+        if (error?.code === "CLOB_CREDENTIAL_REQUIRED") return null;
+      }
+      if (!response.ok) {
+        const message =
+          response.status === 401
+            ? "Your session expired. Log in again to view balances."
+            : response.status === 403
+              ? "Select the wallet linked to your signed-in account."
+              : response.status === 429
+                ? "Sera is busy. Try again shortly."
+                : "Sera could not load wallet balances.";
+        throw new WalletBalanceReadError(message);
+      }
+      const payload = await response.json().catch(() => null);
+      signal.throwIfAborted();
+      const result = widgetBalancesSchema.safeParse(payload);
+      if (!result.success) {
+        throw new WalletBalanceReadError("The wallet balance API returned an invalid response. Please try again.");
+      }
+      const snapshot = result.data;
+      if (
+        snapshot.owner !== owner ||
+        snapshot.chainId !== (network === "sepolia" ? 11155111 : 1)
+      )
+        throw new Error("Unexpected wallet balance response.");
+      return {
+        wallet: new Map(
+          Object.entries(snapshot.wallet).map(([address, raw]) => [
+            address,
+            BigInt(raw),
+          ]),
+        ),
+        vault: new Map(
+          Object.entries(snapshot.vault).map(([address, raw]) => [
+            address,
+            BigInt(raw),
+          ]),
+        ),
+      };
+    },
+    staleTime: (entry) => entry.state.data === null ? 0 : 30_000,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: (query) =>
+      query.state.data === null ? "always" : true,
+    retry: false,
+  });
+  const balances =
+    !query.isError && owner
+      ? (query.data?.wallet ?? emptyBalances)
+      : emptyBalances;
+  const vaultBalances =
+    !query.isError && owner
+      ? (query.data?.vault ?? emptyBalances)
+      : emptyBalances;
+  function status(values: ReadonlyMap<string, bigint>): BalanceStatus {
+    if (!session.ready) return "loading";
+    if (!session.authenticated) return "guest";
+    if (!owner || !network) return "unavailable";
+    if (query.isPending) return "loading";
+    if (!query.isError && query.data === null) return "credential-required";
+    return values.size ? "ready" : "unavailable";
+  }
+  const scope = network + ":" + owner;
+  const active = useRef<AbortController | null>(null);
+  const [setup, setSetup] = useState({ scope: "", pending: false, error: "" });
+
+  useEffect(() => {
+    setSetup((current) =>
+      current.scope && current.scope !== scope
+        ? { scope: "", pending: false, error: "" }
+        : current,
+    );
+    return () => {
+      active.current?.abort();
+      active.current = null;
+    };
+  }, [scope]);
+
+  async function enableAccess() {
+    if (
+      !network ||
+      !owner ||
+      !session.getAccessToken ||
+      !session.getWalletProvider ||
+      active.current
+    )
+      return;
+    const request = new AbortController();
+    active.current = request;
+    setSetup({ scope, pending: true, error: "" });
+    try {
+      const provider = await session.getWalletProvider(network === "sepolia" ? 11155111 : 1, request.signal);
+      request.signal.throwIfAborted();
+      await enableSeraWalletAccess(
+        network,
+        owner,
+        provider,
+        session.getAccessToken,
+        request.signal,
+      );
+      // Confirm that the browser returns the sealed credential on a fresh
+      // balance request before treating this wallet and network as enabled.
+      request.signal.throwIfAborted();
+      const refreshed = await query.refetch({ throwOnError: true });
+      request.signal.throwIfAborted();
+      if (refreshed.data === null) {
+        const chain = network === "sepolia" ? "Sepolia" : "Ethereum mainnet";
+        throw new Error(`Sera could not use the saved wallet access on ${chain}. Check that this site can store cookies and retry.`);
+      }
+      void client.invalidateQueries({ queryKey: ["/merchant/sera-config"] });
+      if (!request.signal.aborted)
+        setSetup({ scope, pending: false, error: "" });
+    } catch (error) {
+      if (!request.signal.aborted) {
+        setSetup({
+          scope,
+          pending: false,
+          error:
+            error instanceof Error
+              ? error.message
+              : "Unable to enable wallet access.",
+        });
+      }
+    } finally {
+      if (active.current === request) active.current = null;
+    }
+  }
+
+  return {
+    balances,
+    vaultBalances,
+    // An authenticated snapshot proves access even if no token amounts were reported.
+    hasWalletAccess: owner && network && query.isSuccess ? query.data !== null : undefined,
+    owner,
+    network,
+    enableAccess:
+      session.getWalletProvider && session.getAccessToken && owner
+        ? enableAccess
+        : undefined,
+    enabling: setup.scope === scope && setup.pending,
+    setupError: setup.scope === scope ? setup.error : "",
+    status: status(balances),
+    vaultStatus: status(vaultBalances),
+    readError:
+      query.error instanceof WalletBalanceReadError
+        ? query.error.message
+        : null,
+    fetching: query.isFetching,
+    refetch: query.refetch,
+  };
+}

@@ -25,6 +25,7 @@ export type SeraGasMode = "pay_more" | "receive_less";
 export type SeraQuoteErrorCode =
   | "invalid_request"
   | "unsupported_token"
+  | "checkout_token_changed"
   | "unsupported_chain"
   | "invalid_config"
   | "invalid_quote"
@@ -39,6 +40,7 @@ export type SeraQuoteErrorCode =
 const ERROR_STATUS: Record<SeraQuoteErrorCode, number> = {
   invalid_request: 400,
   unsupported_token: 400,
+  checkout_token_changed: 409,
   unsupported_chain: 400,
   invalid_config: 503,
   invalid_quote: 502,
@@ -898,6 +900,8 @@ export function mapSeraQuoteProviderError(error: unknown): SeraQuoteValidationEr
 }
 
 export interface SolveSeraFixedOutputQuoteOptions {
+  /** Open-amount demos may deduct gas from the amount received. */
+  allowOpenAmountReceiveLess?: boolean;
   initialRequest: unknown;
   /** Omit only for an open-amount checkout that needs one validated quote. */
   targetOutputRaw?: unknown;
@@ -922,7 +926,7 @@ export async function solveSeraFixedOutputQuote(
   const config = validateSeraDeploymentConfig(options.config, options.expectedChainId);
   const initialRequest = validateSeraSwapQuoteRequest(options.initialRequest, {
     serverTime: now,
-    expectedGasMode: "pay_more",
+    expectedGasMode: options.allowOpenAmountReceiveLess && options.targetOutputRaw === undefined ? undefined : "pay_more",
   });
   const requestedTargetOutputRaw = options.targetOutputRaw === undefined
     ? null

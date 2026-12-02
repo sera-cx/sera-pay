@@ -1,3 +1,6 @@
+export const seraAccountLoginMethods = ["email", "google", "twitter", "telegram"] as const;
+export type SeraLoginMethod = "wallet" | typeof seraAccountLoginMethods[number];
+
 const rawClientId = import.meta.env.VITE_PRIVY_CLIENT_ID || "";
 // Trimmed: a trailing space or newline pasted into .env would otherwise be sent
 // to the relay as part of the project id and rejected as unknown.

@@ -72,6 +72,11 @@ export function explorerBaseUrl(chainId?: number | null): string {
   return chainId === 11155111 ? "https://sepolia.etherscan.io" : "https://etherscan.io";
 }
 
+export function transactionExplorerUrl(chainId?: number | null, hash?: string | null): string | undefined {
+  if ((chainId !== 1 && chainId !== 11155111) || !hash || !/^0x[0-9a-fA-F]{64}$/.test(hash)) return undefined;
+  return explorerBaseUrl(chainId) + "/tx/" + hash;
+}
+
 export function getCoinCurrency(coinSymbol: string): string {
   return COIN_CURRENCY[coinSymbol?.toUpperCase()] ?? "USD";
 }

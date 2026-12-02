@@ -75,6 +75,16 @@ pnpm run build    # production build
 pnpm start        # start built app
 ```
 
+## Feature demo database
+
+Before enabling the integration demos, run the migration once against the release database using the deployment image and its configured `DATABASE_URL`:
+
+```sh
+node scripts/migrate-feature-demos.mjs
+```
+
+The migration creates the `sera_demo` schema and its own migration journal, tables and triggers. The database role running the command needs permission to create that schema. Re-running the command applies only pending demo migrations. Demo invoices, transactions and QR requests use their own storage. Existing merchant checkouts continue to use the original tables.
+
 ## Storage
 
 Merchant logos and menu images can be stored in Cloudflare R2 when configured. If a public R2 URL is not set, the app serves stored images through a backend proxy route so the bucket can remain private.

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { catalog, type Flow } from "./catalog";
+import { DemoLink } from "./DemoLink";
 
 export function GuideIntro({
   flow,
@@ -14,6 +15,7 @@ export function GuideIntro({
     <>
       <header className="si-guide-hero">
         <h1>Integrate Sera {catalog[flow].title}</h1>
+        <DemoLink flow={flow} />
         <p>{catalog[flow].guideIntro}</p>
       </header>
       <section

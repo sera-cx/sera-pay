@@ -27,8 +27,11 @@ type HeaderAction = {
 };
 
 type SeraPayHeaderProps = {
+  className?: string;
   walletAddress?: string;
-  maxWidth?: number;
+  walletChoices?: { address: string; label: string; select: () => void }[];
+  maxWidth?: React.CSSProperties["maxWidth"];
+  paddingInline?: React.CSSProperties["paddingInline"];
   dashboardAction?: HeaderAction;
   disconnectAction?: HeaderAction;
   primaryAction?: HeaderAction;
@@ -42,8 +45,11 @@ type SeraPayHeaderProps = {
 };
 
 export function SeraPayHeader({
+  className,
   walletAddress = "",
+  walletChoices = [],
   maxWidth = 520,
+  paddingInline,
   dashboardAction,
   disconnectAction,
   primaryAction,
@@ -88,6 +94,7 @@ export function SeraPayHeader({
 
   return (
     <header
+      className={className}
       style={{
         position: "sticky",
         top: 0,
@@ -102,7 +109,8 @@ export function SeraPayHeader({
         style={{
           maxWidth,
           margin: "0 auto",
-          padding: homeHeader ? "8px 16px" : compact ? "10px 16px" : "12px 18px",
+          paddingBlock: homeHeader ? 8 : compact ? 10 : 12,
+          paddingInline: paddingInline ?? (homeHeader || compact ? 16 : 18),
           minHeight: homeHeader ? 48 : compact ? 52 : 58,
           display: centerContent ? "grid" : "flex",
           gridTemplateColumns: centerContent ? "minmax(0, 1fr) auto minmax(0, 1fr)" : undefined,
@@ -140,9 +148,9 @@ export function SeraPayHeader({
           {afterLogoContent ? <div style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>{afterLogoContent}</div> : null}
         </div>
 
-        {centerContent ? <div style={{ minWidth: 0, justifySelf: "center" }}>{centerContent}</div> : null}
+        {centerContent ? <div data-serapay-header-center style={{ minWidth: 0, justifySelf: "center" }}>{centerContent}</div> : null}
 
-        <div style={{ justifySelf: centerContent ? "end" : undefined, display: "flex", alignItems: "center", justifyContent: "flex-end", gap: beforeWalletContent ? 8 : 0, minWidth: 0 }}>
+        <div data-serapay-header-actions style={{ justifySelf: centerContent ? "end" : undefined, display: "flex", alignItems: "center", justifyContent: "flex-end", gap: beforeWalletContent ? 8 : 0, minWidth: 0 }}>
         {beforeWalletContent ? beforeWalletContent : null}
         {rightContent ? (
           rightContent
@@ -150,6 +158,7 @@ export function SeraPayHeader({
           <div ref={dropdownRef} style={{ position: "relative", flexShrink: 0 }}>
             <button
               onClick={() => setOpen(value => !value)}
+              aria-label="Wallet account menu"
               aria-expanded={open}
               style={{
                 height: 36,
@@ -211,6 +220,19 @@ export function SeraPayHeader({
                   </div>
                 </div>
 
+                {walletChoices.length > 1 && (
+                  <div className="si-account-wallets" role="group" aria-label="Switch wallet">
+                    {walletChoices.map(choice => (
+                      <button key={choice.address} type="button" title={choice.address}
+                        aria-label={`Select ${choice.label.toLowerCase()} ${choice.address}`}
+                        aria-pressed={choice.address === walletAddress}
+                        onClick={() => { choice.select(); setOpen(false); }}>
+                        <span>{choice.label}<small>{shortenAddress(choice.address)}</small></span>
+                        {choice.address === walletAddress && <Check size={16} aria-hidden="true" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {dashboardAction ? (
                   <button
                     onClick={() => { setOpen(false); dashboardAction.onClick(); }}

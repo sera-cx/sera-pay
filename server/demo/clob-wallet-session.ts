@@ -1,0 +1,256 @@
+import { createHash } from "node:crypto";
+import { parse } from "cookie";
+import type { Request, Response } from "express";
+import {
+  DEFAULT_SERA_API_BASE_URL,
+  DEFAULT_SERA_API_TESTNET_BASE_URL,
+  type seraApiKeyGenerationInputSchema,
+} from "../../shared/demo/gateway";
+import type { WidgetNetwork } from "../../shared/integration-widget";
+import type { z } from "zod";
+import { callSeraApi, SeraApiError, verifySeraApiCredential } from "./sera-api";
+import { decryptSecret, encryptSecret, isSecretEncryptionReady } from "../secret-vault";
+
+const sessionDurationSeconds = 30 * 24 * 60 * 60;
+
+const cookiePrefix = "serapay_demo_clob_";
+
+const cookieNamePattern = /^serapay_demo_clob_(sepolia|live)_0x[0-9a-f]{40}(?:_invalid)?$/;
+
+const credentialPattern = /^[\w.-]{1,256}:[\w.-]{1,256}$/;
+
+const cookieName = (network: WidgetNetwork, owner: string) =>
+  cookiePrefix + network + "_" + owner.toLowerCase();
+
+const generation = (sealed: string) => createHash("sha256").update(sealed).digest("base64url");
+
+const clobBase = (network: WidgetNetwork) =>
+  network === "live" ? DEFAULT_SERA_API_BASE_URL : DEFAULT_SERA_API_TESTNET_BASE_URL;
+
+const cookieOptions = () => ({
+  path: "/api/integration-demo",
+  httpOnly: true,
+  sameSite: "lax" as const,
+  secure: process.env.NODE_ENV === "production",
+});
+
+export type WalletClobSession = { credential: string; expiresAt: number };
+
+type RequestCookies = Pick<Request, "headers">;
+
+type KeyResult = {
+  api_key?: string;
+  api_secret?: string;
+  apiKey?: string;
+  apiSecret?: string;
+  credential?: string;
+  duration_seconds?: unknown;
+  expires_at?: unknown;
+};
+
+export function readWalletClobSession(
+  req: RequestCookies,
+  network: WidgetNetwork,
+  owner: string,
+): WalletClobSession | undefined {
+  if (!/^0x[0-9a-f]{40}$/i.test(owner)) return;
+  const name = cookieName(network, owner);
+  const cookies = parse(req.headers.cookie ?? "");
+  const sealed = cookies[name];
+  if (!sealed || sealed.length > 3000 || cookies[name + "_invalid"] === generation(sealed)) return;
+  try {
+    const plaintext = decryptSecret(sealed);
+    if (!plaintext) return;
+    const session = JSON.parse(plaintext);
+    if (
+      session.name !== name ||
+      !Number.isSafeInteger(session.expiresAt) ||
+      Date.now() >= session.expiresAt ||
+      typeof session.credential !== "string" ||
+      !credentialPattern.test(session.credential)
+    )
+      return;
+    return { credential: session.credential, expiresAt: session.expiresAt };
+  } catch {
+    // Authenticated decryption fails after cookie tampering or server key rotation.
+    return;
+  }
+}
+
+export function readWalletClobCredential(
+  req: RequestCookies,
+  network: WidgetNetwork,
+  owner: string,
+) {
+  return readWalletClobSession(req, network, owner)?.credential;
+}
+
+export function walletAccessForRequest(req: RequestCookies, owner: string) {
+  return {
+    sepolia: !!readWalletClobCredential(req, "sepolia", owner),
+    live: !!readWalletClobCredential(req, "live", owner),
+  };
+}
+
+// A late response must never clear a newer key issued in this or another tab.
+export function invalidateWalletClobSession(
+  req: RequestCookies,
+  res: Response,
+  network: WidgetNetwork,
+  owner: string,
+) {
+  const name = cookieName(network, owner);
+  const sealed = parse(req.headers.cookie ?? "")[name];
+  const session = readWalletClobSession(req, network, owner);
+  if (sealed && session) {
+    res.cookie(name + "_invalid", generation(sealed), {
+      ...cookieOptions(), maxAge: Math.max(0, session.expiresAt - Date.now()),
+    });
+  }
+}
+
+export async function replyToWalletClobRejection(
+  req: RequestCookies,
+  res: Response,
+  network: WidgetNetwork,
+  owner: string,
+  credential: string,
+  extra?: { submitted?: boolean },
+) {
+  // A protected endpoint can reject a request even when the key is still valid.
+  const verified = await verifySeraApiCredential(clobBase(network), credential);
+  if (verified.unavailable || (verified.ok && verified.ownerAddress?.toLowerCase() === owner)) {
+    res.status(503).json({ ...extra, error: "Sera could not complete this wallet request. Try again shortly." });
+    return;
+  }
+  invalidateWalletClobSession(req, res, network, owner);
+  res.status(409).json({ ...extra, code: "CLOB_CREDENTIAL_REQUIRED" });
+}
+
+export function clearAllWalletClobSessions(req: RequestCookies, res: Response) {
+  for (const name of Object.keys(parse(req.headers.cookie ?? ""))) {
+    if (cookieNamePattern.test(name)) res.clearCookie(name, cookieOptions());
+  }
+}
+
+export function setWalletClobSession(
+  res: Response,
+  network: WidgetNetwork,
+  owner: string,
+  credential: string,
+  upstream: KeyResult = {},
+) {
+  if (!credentialPattern.test(credential) || !/^0x[0-9a-f]{40}$/i.test(owner))
+    throw new Error("Invalid wallet credential.");
+  const now = Date.now();
+  let expiresAt = now + sessionDurationSeconds * 1000;
+  if (upstream.duration_seconds != null) {
+    const seconds = Number(upstream.duration_seconds);
+    if (!Number.isFinite(seconds) || seconds <= 0)
+      throw new Error("Invalid session duration.");
+    expiresAt = Math.min(expiresAt, now + Math.floor(seconds * 1000));
+  }
+  if (upstream.expires_at != null) {
+    const raw = upstream.expires_at;
+    const numeric = Number(raw);
+    const ms = Number.isFinite(numeric)
+      ? numeric > 10_000_000_000
+        ? numeric
+        : numeric * 1000
+      : Date.parse(String(raw));
+    if (!Number.isFinite(ms) || ms <= now)
+      throw new Error("Invalid session expiry.");
+    expiresAt = Math.min(expiresAt, Math.floor(ms));
+  }
+  const name = cookieName(network, owner);
+  const sealed = encryptSecret(JSON.stringify({ name, credential, expiresAt }));
+  if (!sealed) throw new Error("Cannot seal wallet session.");
+  res.cookie(name, sealed, { ...cookieOptions(), maxAge: expiresAt - now });
+}
+
+export async function issueWalletClobSession(
+  req: RequestCookies,
+  res: Response,
+  network: WidgetNetwork,
+  input: Pick<
+    z.infer<typeof seraApiKeyGenerationInputSchema>,
+    "owner" | "action" | "timestamp" | "signature"
+  > & { label?: string },
+) {
+  res.setHeader("Cache-Control", "private, no-store");
+  if (!isSecretEncryptionReady()) {
+    res
+      .status(503)
+      .json({
+        error: "Wallet access is unavailable on this instance.",
+        errorCode: "invalid_config",
+      });
+    return;
+  }
+  const baseUrl = clobBase(network);
+  const body = {
+    owner_address: input.owner,
+    action: input.action,
+    timestamp: input.timestamp,
+    signature: input.signature,
+    label: input.label ?? "SeraPay wallet access",
+  };
+  const create = (duration?: number) =>
+    callSeraApi<KeyResult>({
+      baseUrl,
+      path: "/api-keys",
+      method: "POST",
+      authMode: "eip712",
+      body: duration ? { ...body, duration_seconds: duration } : body,
+      sensitiveRequest: true,
+      sensitiveResponse: true,
+    });
+  let result: KeyResult;
+  try {
+    result = await create(sessionDurationSeconds).catch(error => {
+      // Older deployments reject duration_seconds during schema validation.
+      if (error instanceof SeraApiError && error.status === 422) return create();
+      throw error;
+    });
+  } catch (error) {
+    if (error instanceof SeraApiError && error.status === 401 && error.detail === "Invalid signature") {
+      res.status(401).json({ code: "WALLET_SIGNATURE_INVALID" });
+      return;
+    }
+    if (error instanceof SeraApiError && error.status === 400 && error.detail === "Signature expired or invalid timestamp") {
+      res.status(400).json({ code: "WALLET_SIGNATURE_EXPIRED" });
+      return;
+    }
+    if (error instanceof SeraApiError && error.status === 409 && typeof error.detail === "string") {
+      if (/^Maximum 10 API keys per wallet\b/i.test(error.detail)) {
+        res.status(409).json({ code: "WALLET_KEY_LIMIT" });
+        return;
+      }
+      if (error.detail === "Signature already used") {
+        res.status(409).json({ code: "WALLET_SIGNATURE_USED" });
+        return;
+      }
+    }
+    throw error;
+  }
+  const key = result.api_key ?? result.apiKey;
+  const secret = result.api_secret ?? result.apiSecret;
+  setWalletClobSession(
+    res,
+    network,
+    input.owner,
+    result.credential ?? (key && secret ? key + ":" + secret : ""),
+    result,
+  );
+  res.status(201).json({
+    ownerAddress: input.owner,
+    network,
+    chainId: network === "sepolia" ? 11155111 : 1,
+    config: {
+      walletAccess: {
+        ...walletAccessForRequest(req, input.owner),
+        [network]: true,
+      },
+    },
+  });
+}

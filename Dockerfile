@@ -25,5 +25,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches ./patches
 RUN pnpm install --frozen-lockfile --prod
 COPY --from=build /app/dist ./dist
+COPY --from=build /app/drizzle/demo-migrations ./drizzle/demo-migrations
+COPY --from=build /app/scripts/migrate-feature-demos.mjs ./scripts/migrate-feature-demos.mjs
 EXPOSE 3000
 CMD ["node", "dist/index.js"]
