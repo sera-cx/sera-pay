@@ -21,6 +21,7 @@ import {
   Code,
   CodeToggle,
   H3,
+  P,
   Pill,
   StepSection,
   Table,
@@ -35,21 +36,31 @@ export function StepGetPrice() {
       icon={Tag}
       summary={
         <>
-          Ask Sera: "If my customer pays 100 USDC, how much USDT do they get?"
-          Sera answers with a price that is good for about 30 seconds.
+          When the customer enters an amount or changes either coin, show the
+          minimum they’ll receive and the exchange rate automatically. Guests
+          can see both before connecting a wallet.
         </>
       }
     >
-      <H3>Check these first, then ask</H3>
+      <H3>When to request a quote</H3>
       <div
         style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 14 }}
       >
         <Pill>Amount is above 0</Pill>
         <Pill>Two different coins</Pill>
         <Pill>At least Sera's minimum</Pill>
-        <Pill>Enough coins in the wallet</Pill>
         <Pill>Valid receiving address</Pill>
       </div>
+      <P>
+        Wait for a short pause in typing before calling <C>POST /swap/quote</C>.
+        Clear the previous estimate and rate when the inputs change. Use only the
+        response for the current pair, amount, wallet and network.
+      </P>
+      <P>
+        When the customer chooses <B>Review swap</B>, show the terms for their
+        connected wallet and recipient. Refresh an expired quote before asking
+        them to sign.
+      </P>
       <H3>Pick who pays the network cost</H3>
       <Table
         head={["Option", "What happens", "Use it for"]}

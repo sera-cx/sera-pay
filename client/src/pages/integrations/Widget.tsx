@@ -50,6 +50,7 @@ import { useWidgetBalances } from "./widget-balances";
 import { MerchantProfilePlaceholder, WidgetSkeleton } from "./WidgetSkeleton";
 import { DemoIntro } from "./DemoIntro";
 import { SwapExecution } from "./SwapExecution";
+import { swapAmount, useSwapEstimate } from "./use-swap-estimate";
 import { swapApprovalAmount } from "./swap-execution";
 import { SetRateExecution } from "./SetRateExecution";
 import {
@@ -67,13 +68,13 @@ const MerchantProfileHeader = lazy(() => import("./MerchantProfileHeader"));
 const invoiceStorageKey = "sera:last-invoice-request";
 
 const actionText: Record<Flow, string> = {
-  swap: "Get quote",
+  swap: "Review swap",
   transfer: "Review transfer",
   "set-rate": "Preview order",
   accept: "Create payment link",
 };
 type WidgetResult =
-  | { kind: "quote"; spends: string; minimum: string; expiresAt: number; review: Awaited<ReturnType<typeof getWidgetQuote>>["review"] }
+  | { kind: "quote"; spends: string; minimum: string; rate: string; expiresAt: number; review: Awaited<ReturnType<typeof getWidgetQuote>>["review"] }
   | {
       kind: "order";
       order: Awaited<ReturnType<typeof getWidgetOrder>> | null;
@@ -220,6 +221,7 @@ function WidgetOutput({
         <Summary
           rows={[
             ["You send", result.spends],
+            ["Minimum rate", result.rate],
             [guest ? "Estimated minimum received" : "Minimum received", result.minimum],
           ]}
         />
@@ -393,22 +395,17 @@ function WidgetForm({
   const { reference, expiry, singleUse, advanced, amountSide, payToken: payAddress, payAmount: customerAmount } = accept.form;
   const { pay, rate } = accept;
   const trades = flow === "swap" || flow === "set-rate";
-  const [selectedFirst, setFirst] = useState(
-    tokens.find((token) => token.address === draft?.first)?.address ??
-      tokens[0].address,
-  );
-  const [selectedSecond, setSecond] = useState(
-    tokens.find((token) => token.address === draft?.second)?.address ??
-      (
-        tokens.find(
-          (token) =>
-            token.symbol === (flow === "set-rate" ? "EURC" : "XSGD") &&
-            token.address !== selectedFirst,
-        ) ??
-        tokens.find((token) => token.address !== selectedFirst) ??
-        tokens[0]
-      ).address,
-  );
+  const [selectedFirst, setFirst] = useState(() => {
+    const saved = tokens.find(token => token.address === draft?.first);
+    const preferred = flow === "swap" ? tokens.find(token => token.symbol === "USDT") : undefined;
+    return (saved ?? preferred ?? tokens[0]).address;
+  });
+  const [selectedSecond, setSecond] = useState(() => {
+    const others = tokens.filter(token => token.address !== selectedFirst);
+    const preferred = flow === "swap" ? "MYRT" : flow === "set-rate" ? "EURC" : "XSGD";
+    return (others.find(token => token.address === draft?.second) ??
+      others.find(token => token.symbol === preferred) ?? others[0] ?? tokens[0]).address;
+  });
   const [inputAmount, setAmount] = useState(
     draft?.amount ?? (trades ? "100" : "25"),
   );
@@ -445,6 +442,10 @@ function WidgetForm({
     first;
   const firstAddress = first.address;
   const secondAddress = second.address;
+  const { estimate, retry: retryEstimate } = useSwapEstimate(
+    network, first, second, amount, flow === "swap" && !result && !executionLocked,
+  );
+  const preview = estimate.status === "ready" ? estimate.quote : null;
   const conversion = !!pay && pay.address !== first.address;
   const openAmount = accepting && amount === "" && customerAmount === "";
   const fixedConversion = conversion && !openAmount;
@@ -550,19 +551,16 @@ function WidgetForm({
       }
       let next: WidgetResult;
       if (flow === "swap") {
-        const units = widgetAmount(amount, first.decimals);
-        const quote = await getWidgetQuote(
-          network,
-          walletAddress,
-          accessToken ?? undefined,
-          first,
-          second,
-          units.raw,
-          controller.signal,
-        );
+        // The automatic estimate is public. Only a fresh quote for this wallet
+        // can carry a signing payload into the review screen.
+        const quote = !walletAddress && preview && preview.expiresAt > Date.now()
+          ? preview
+          : await getWidgetQuote(network, walletAddress, accessToken ?? undefined,
+              first, second, swapAmount(amount, first), controller.signal);
         next = {
           kind: "quote",
           review: quote.review,
+          rate: widgetRate(first, second, BigInt(quote.spend), BigInt(quote.minimum)),
           spends: `${formatUnits(BigInt(quote.spend), first.decimals)} ${first.symbol}`,
           minimum: `${formatUnits(BigInt(quote.minimum), second.decimals)} ${second.symbol}`,
           expiresAt: quote.expiresAt,
@@ -765,6 +763,7 @@ function WidgetForm({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (flow === "swap" && (!preview || preview.expiresAt <= Date.now())) return;
     if (amountIssue || result?.kind === "order" || (quote?.review && remaining > 0)) return;
     return requestReview();
   }
@@ -910,8 +909,8 @@ function WidgetForm({
               />
               <input
                 id="widget-amount"
-                aria-invalid={amountIssue && amountSide === "receive" ? true : undefined}
-                aria-describedby={amountIssue && amountSide === "receive" ? "accept-amount-issue" : openAmount ? "accept-open-amount" : undefined}
+                aria-invalid={(amountIssue && amountSide === "receive") || estimate.status === "invalid" ? true : undefined}
+                aria-describedby={estimate.status === "invalid" ? "swap-estimate-issue" : amountIssue && amountSide === "receive" ? "accept-amount-issue" : openAmount ? "accept-open-amount" : undefined}
                 value={amount}
                 onChange={(event) => {
                   const value = event.target.value;
@@ -1044,20 +1043,24 @@ function WidgetForm({
                     maxLength={50}
                     required
                   />
+                ) : estimate.status === "loading" ? (
+                  <span className="si-skeleton si-rate-loading" role="status" aria-label="Updating swap quote" />
                 ) : (
-                  <output
-                    className="si-quote-amount"
-                    aria-label="Minimum received"
-                    title={
-                      remaining
-                        ? quote?.minimum
-                        : "Request a quote to see the minimum received"
-                    }
-                  >
-                    {remaining && quote ? quote.minimum : "—"}
+                  <output className="si-quote-amount" aria-label="Estimated minimum received">
+                    {preview ? formatUnits(BigInt(preview.minimum), second.decimals) : "—"}
                   </output>
                 )}
               </div>
+            </div>
+          )}
+          {flow === "swap" && (preview || estimate.status === "invalid" || estimate.status === "error") && (
+            <div aria-live="polite">
+              {preview && <p className="si-widget-rate">Minimum rate · {widgetRate(first, second, BigInt(preview.spend), BigInt(preview.minimum))}</p>}
+              {estimate.status === "invalid" && <p className="si-widget-note" id="swap-estimate-issue">{estimate.message}</p>}
+              {estimate.status === "error" && <div className="si-widget-retry">
+                <p className="si-widget-note">{estimate.message}</p>
+                <button type="button" className="si-button" onClick={retryEstimate}>Retry quote</button>
+              </div>}
             </div>
           )}
           {flow === "set-rate" && (
@@ -1097,10 +1100,10 @@ function WidgetForm({
           <button
             className="si-button si-primary si-widget-submit serapay-action-primary serapay-shine-button"
             type="submit"
-            disabled={busy || !!amountIssue || (!!pay && !conversion && largeInvoice) || (fixedConversion && (!rate.data || rate.isError || !amount || !customerAmount))}
+            disabled={busy || (flow === "swap" && !preview) || !!amountIssue || (!!pay && !conversion && largeInvoice) || (fixedConversion && (!rate.data || rate.isError || !amount || !customerAmount))}
           >
             {busy && <LoaderCircle size={17} className="si-widget-spin" aria-hidden="true" />}
-            {busy ? flow === "swap" ? "Getting quote…" : flow === "set-rate" ? "Preparing preview…" : "Reviewing…"
+            {busy ? flow === "swap" ? "Preparing review…" : flow === "set-rate" ? "Preparing preview…" : "Reviewing…"
               : !walletAddress && flow === "accept" ? "Preview payment link" : actionText[flow]}
           </button>
         </fieldset>
