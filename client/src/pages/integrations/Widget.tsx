@@ -395,22 +395,17 @@ function WidgetForm({
   const { reference, expiry, singleUse, advanced, amountSide, payToken: payAddress, payAmount: customerAmount } = accept.form;
   const { pay, rate } = accept;
   const trades = flow === "swap" || flow === "set-rate";
-  const [selectedFirst, setFirst] = useState(
-    tokens.find((token) => token.address === draft?.first)?.address ??
-      tokens[0].address,
-  );
-  const [selectedSecond, setSecond] = useState(
-    tokens.find((token) => token.address === draft?.second)?.address ??
-      (
-        tokens.find(
-          (token) =>
-            token.symbol === (flow === "set-rate" ? "EURC" : "XSGD") &&
-            token.address !== selectedFirst,
-        ) ??
-        tokens.find((token) => token.address !== selectedFirst) ??
-        tokens[0]
-      ).address,
-  );
+  const [selectedFirst, setFirst] = useState(() => {
+    const saved = tokens.find(token => token.address === draft?.first);
+    const preferred = flow === "swap" ? tokens.find(token => token.symbol === "USDT") : undefined;
+    return (saved ?? preferred ?? tokens[0]).address;
+  });
+  const [selectedSecond, setSecond] = useState(() => {
+    const others = tokens.filter(token => token.address !== selectedFirst);
+    const preferred = flow === "swap" ? "MYRT" : flow === "set-rate" ? "EURC" : "XSGD";
+    return (others.find(token => token.address === draft?.second) ??
+      others.find(token => token.symbol === preferred) ?? others[0] ?? tokens[0]).address;
+  });
   const [inputAmount, setAmount] = useState(
     draft?.amount ?? (trades ? "100" : "25"),
   );
