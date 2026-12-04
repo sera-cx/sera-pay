@@ -1,9 +1,24 @@
+html:has(.si-demo-page), .si-page {
+  --si-page: #f2f2f7;
+}
+
+@supports (scrollbar-gutter: stable both-edges) {
+  /* Keep the demo header and form centered as the page gains a scrollbar. */
+  html:has(.si-demo-page) {
+    scrollbar-gutter: stable both-edges;
+    background-color: var(--si-page);
+  }
+  /* The reserved gutter already accounts for the scrollbar when a dialog opens. */
+  body[data-scroll-locked]:has(.si-demo-page) {
+    margin-right: 0 !important;
+  }
+}
+
 .si-page {
   --si-text: #0a1f1a;
   --si-muted: #4a6b5e;
   --si-green: #075b3c;
   --si-line: #dceae3;
-  --si-page: #f2f2f7;
   --si-demo-width: 900px;
   --si-demo-gutter: 16px;
   min-height: 100dvh;
