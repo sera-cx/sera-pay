@@ -1,4 +1,3 @@
-import { useDemoNavigation } from "./DemoNavigation";
 import { Link } from "wouter";
 import { SeraPayHeader } from "@/components/SeraPayHeader";
 import {
@@ -21,23 +20,17 @@ export function IntegrationNav({
   paying?: boolean;
 }) {
   const { network, preferred } = useWidgetNetwork();
-  const demo = useDemoNavigation();
-  const linkToGuides = guide || !demo.allowed;
   const linkNetwork = paying ? preferred : (network ?? "sepolia");
   return (
     <nav
       className="si-nav"
-      aria-label={linkToGuides ? "Integration guides" : "Sera integrations"}
+      aria-label={guide ? "Integration guides" : "Sera integrations"}
     >
       {flows.map((name) => (
         <Link
           key={name}
-          href={demo.href(
-            linkToGuides
-              ? widgetGuidePath(name, linkNetwork)
-              : widgetDemoPath(name, linkNetwork)
-          )}
-          aria-current={name === flow && linkToGuides === guide ? "page" : undefined}
+          href={guide ? widgetGuidePath(name, linkNetwork) : widgetDemoPath(name, linkNetwork)}
+          aria-current={name === flow ? "page" : undefined}
         >
           {catalog[name].title}
         </Link>

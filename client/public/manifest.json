@@ -3,7 +3,7 @@
   "short_name": "SeraPay",
   "description": "Accept stablecoin payments from any customer, in any currency. Powered by Sera Protocol.",
   "id": "/",
-  "start_url": "/demo",
+  "start_url": "/accept",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
@@ -52,7 +52,7 @@
       "name": "Generate QR Code",
       "short_name": "New QR",
       "description": "Open the payment QR generator",
-      "url": "/demo",
+      "url": "/accept",
       "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
     },
     {

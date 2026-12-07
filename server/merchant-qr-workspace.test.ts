@@ -3,7 +3,6 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Router } from "wouter";
-import { DemoNavigationProvider } from "../client/src/pages/integrations/DemoNavigation";
 import MerchantQrDetail from "../client/src/pages/integrations/MerchantQrDetail";
 import { MerchantQrRequests } from "../client/src/pages/integrations/MerchantQrRequests";
 import { WidgetNetworkProvider } from "../client/src/pages/integrations/DemoNetwork";
@@ -217,7 +216,7 @@ it("shows issued QRs with zero attempts and keeps customer rows scoped to their 
     payToken: { address: "0x" + "2".repeat(40), decimals: 18 },
   };
   const checkoutUrl = "https://store.example/pay/demo/" + signCheckoutPayload(issue);
-  const render = (node: React.ReactNode, search = "") =>
+  const render = (node: React.ReactNode) =>
     renderToStaticMarkup(
       React.createElement(Router, {
         ssrPath: "/accept",
@@ -229,9 +228,7 @@ it("shows issued QRs with zero attempts and keeps customer rows scoped to their 
               preferred: "sepolia",
               selectNetwork: vi.fn(),
             },
-            children: React.createElement(DemoNavigationProvider, {
-              hostname: search ? "pay.sera.cx" : "localhost", search, children: node,
-            }),
+            children: node,
           }),
         }),
       }),
@@ -260,12 +257,9 @@ it("shows issued QRs with zero attempts and keeps customer rows scoped to their 
     );
     expect(list).toContain(`href="/accept/requests/${id}?network=sepolia"`);
     expect(list).toContain("Invoice #1042 &amp; tea");
-    const testerList = render(React.createElement(MerchantQrRequests, { network: "sepolia" }), "testing=1");
-    expect(testerList).toContain(`href="/accept/requests/${id}?network=sepolia&amp;testing=1"`);
-    const testerDetail = render(detail, "testing=1");
-    expect(testerDetail).toContain('href="/accept?network=sepolia&amp;testing=1#qr-requests"');
-    expect(testerDetail).toContain(`href="${checkoutUrl}"`);
     const open = render(detail);
+    expect(open).toContain('href="/accept?network=sepolia#qr-requests"');
+    expect(open).toContain(`href="${checkoutUrl}"`);
     expect(open).toContain("<dt>Reference</dt><dd>Invoice #1042 &amp; tea</dd>");
     for (const [label, value] of [
       ["I receive", "6 USDC"], ["Customer pays", "≈ 24.6 MYRT"], ["Use", "Reusable"],
@@ -304,8 +298,16 @@ it("shows issued QRs with zero attempts and keeps customer rows scoped to their 
     const closed = render(detail);
     expect(closed).toContain("<dt>Reference</dt><dd>Invoice #1042 &amp; tea</dd>");
     expect(closed).toContain("Submitted");
+    expect(closed).not.toContain(`/receipt/${payment.id}`);
     expect(closed).toContain("This payment link has expired");
     expect(closed).not.toContain(checkoutUrl);
+    client.setQueryData([...key, "detail", id, 0], {
+      ...frame, request: { ...record, checkoutUrl, items: [] }, checkoutUrl,
+      payments: [{ ...payment, status: "received", received: "3 USDC", receiptAvailable: true }],
+    });
+    const received = render(detail);
+    expect(received).toContain(`href="/pay/demo/receipt/${payment.id}"`);
+    expect(received).not.toContain(`href="/wallet/receipt/${payment.id}"`);
     browserSession.walletAddress = "0x" + "b".repeat(40);
     expect(render(detail)).not.toContain("Invoice #1042 &amp; tea");
     browserSession.authenticated = false;

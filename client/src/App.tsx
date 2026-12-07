@@ -13,8 +13,6 @@ import { RouteLoadingFallback } from "./components/RouteLoadingFallback";
 import { MERCHANT_HOME_PATH } from "./const";
 import { getPrivyConfigError, privyConfig } from "./lib/privy-config";
 
-// ── Critical path: loaded eagerly (needed on first paint) ────────────────────
-import Home from "./pages/Home";
 import NotFound from "@/pages/NotFound";
 
 // ── Lazy-loaded: split into separate chunks to reduce initial bundle ──────────
@@ -94,7 +92,6 @@ function Router() {
   return (
     <Suspense fallback={<RouteLoadingFallback />}>
       <Switch>
-        <Route path={MERCHANT_HOME_PATH} component={Home} />
         <Route path="/pay/:encoded" component={PayPage} />
         <Route path="/wallet/pay/:encoded" component={PayPage} />
         <Route path="/wallet/receipt/:txId" component={ReceiptPage} />

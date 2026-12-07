@@ -1,3 +1,5 @@
+import { catalog, integrationPath } from "./integration-catalog";
+
 const guides = {
   accept: {
     title: "Accept stablecoin payments",
@@ -18,24 +20,35 @@ const guides = {
 } as const;
 
 export function guideMetadata(originalUrl: string) {
-  const path = originalUrl.split(/[?#]/, 1)[0];
-  const match = /^\/(accept|swap|transfer|set-rate)\/guide\/?$/.exec(path);
-  if (!match) return null;
-  const flow = match[1] as keyof typeof guides;
-  const { title, description } = guides[flow];
-  return { title: title + " | Sera API guide", description, url: "https://pay.sera.cx/" + flow + "/guide" };
+  const pathname = originalUrl.split(/[?#]/, 1)[0];
+  const search = originalUrl.slice(pathname.length).split("#", 1)[0];
+  const route = integrationPath(pathname);
+  if (!route) return null;
+  if (!route.guide && route.flow === "accept" && new URLSearchParams(search).has("payment")) return null;
+
+  const url = "https://pay.sera.cx/" + route.flow;
+  if (route.guide) {
+    const { title, description } = guides[route.flow];
+    return { title: title + " | Sera API guide", description, url: url + "/guide", type: "article" as const };
+  }
+  const { demoTitle, demoIntro } = catalog[route.flow];
+  return { title: demoTitle + " | SeraPay", description: demoIntro, url, type: "website" as const };
 }
 
-function guideTags(metadata: NonNullable<ReturnType<typeof guideMetadata>>) {
-  const { title, description, url } = metadata;
+function pageTags(metadata: NonNullable<ReturnType<typeof guideMetadata>>) {
+  const { title, description, url, type } = metadata;
   const image = "https://pay.sera.cx/og-home.png";
   const imageAlt = "SeraPay checkout with a QR code for stablecoin payments";
-  const article = { "@context": "https://schema.org", "@type": "TechArticle", headline: title, description, url, image };
-  // All values come from the fixed guide catalog above. Only its canonical URL is shared.
+  const schema = {
+    "@context": "https://schema.org",
+    ...(type === "article" ? { "@type": "TechArticle", headline: title } : { "@type": "WebApplication", name: title }),
+    description, url, image,
+  };
+  // Only static catalog values and the canonical URL go into shared previews.
   return `<title>${title}</title>
     <meta name="description" content="${description}" />
     <link rel="canonical" href="${url}" />
-    <meta property="og:type" content="article" />
+    <meta property="og:type" content="${type}" />
     <meta property="og:site_name" content="SeraPay" />
     <meta property="og:locale" content="en_US" />
     <meta property="og:title" content="${title}" />
@@ -52,15 +65,15 @@ function guideTags(metadata: NonNullable<ReturnType<typeof guideMetadata>>) {
     <meta name="twitter:description" content="${description}" />
     <meta name="twitter:image" content="${image}" />
     <meta name="twitter:image:alt" content="${imageAlt}" />
-    <script type="application/ld+json">${JSON.stringify(article)}</script>`;
+    <script type="application/ld+json">${JSON.stringify(schema)}</script>`;
 }
 
 export function renderGuideMetadata(html: string, metadata: NonNullable<ReturnType<typeof guideMetadata>>) {
   return html.replace(/(<!-- page-metadata:start -->)([\s\S]*?)(<!-- page-metadata:end -->)/,
     (_, start: string, original: string, end: string) => {
-      // A direct guide visit can later navigate home without fetching another document.
+      // A direct visit to a demo or guide can later navigate home without fetching another document.
       const saved = JSON.stringify(original).replace(/</g, "\\u003c");
-      return start + guideTags(metadata) + end +
+      return start + pageTags(metadata) + end +
         '<script id="serapay-home-metadata" type="application/json">' + saved + '</script>';
     });
 }
@@ -88,7 +101,7 @@ export function syncGuideMetadata(path: string) {
       return;
     }
   }
-  const next = metadata ? range.createContextualFragment(guideTags(metadata)) : originalTags.cloneNode(true);
+  const next = metadata ? range.createContextualFragment(pageTags(metadata)) : originalTags.cloneNode(true);
   range.deleteContents();
   range.insertNode(next);
   activeRoute = route;

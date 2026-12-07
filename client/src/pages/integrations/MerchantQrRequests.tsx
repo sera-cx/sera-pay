@@ -14,7 +14,6 @@ import {
   qrRequestLabel,
   qrRequestsKey,
 } from "./qr-request-path";
-import { useDemoNavigation } from "./DemoNavigation";
 import { useWidgetSession } from "./WidgetSession";
 import { HistoryDate } from "./TransactionHistory";
 import { widgetNetworkConfig } from "./widget-api";
@@ -94,7 +93,6 @@ export function QrRefresh({
 }
 
 function RequestList(scope: MerchantQrScope) {
-  const demo = useDemoNavigation();
   const pages = useQrPages();
   const { offset } = pages;
   const query = useQuery({
@@ -196,7 +194,7 @@ function RequestList(scope: MerchantQrScope) {
                   <td>
                     <Link
                       className="si-qr-title-link"
-                      href={demo.href(merchantQrRequestPath(row.id, scope.network))}
+                      href={merchantQrRequestPath(row.id, scope.network)}
                     >
                       {row.reference || qrRequestLabel(row.id)}{" "}
                       <ChevronRight size={13} aria-hidden="true" />

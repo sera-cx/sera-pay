@@ -20,7 +20,6 @@ import { guides } from "./guides";
 import { guideExamples } from "./guides/visual-examples";
 import { API_SETUP } from "./guides/shared";
 import { TransactionHistoryGuide } from "./TransactionHistoryGuide";
-import { useDemoNavigation } from "./DemoNavigation";
 import { GuideStart } from "./GuideStart";
 import { buildIntegrationPrompt } from "./guides/ai-prompt";
 import { useWidgetNetwork } from "./WidgetNetwork";
@@ -57,7 +56,6 @@ function RuleList({ items }: { items: string[] }) {
 
 export default function IntegrationGuide({ flow }: { flow: GuideFlow }) {
   const { network } = useWidgetNetwork();
-  const demo = useDemoNavigation();
   const guide = guides[flow];
   const config = catalog[flow];
   const groups = useMemo<TocGroup[]>(
@@ -151,13 +149,13 @@ export default function IntegrationGuide({ flow }: { flow: GuideFlow }) {
             <div className="si-actions si-account-sample">
               <Link
                 className="si-button"
-                href={demo.href(widgetGuidePath("transfer", network ?? "sepolia"))}
+                href={widgetGuidePath("transfer", network ?? "sepolia")}
               >
                 Transfer guide
               </Link>
               <Link
                 className="si-button"
-                href={demo.href(widgetGuidePath("swap", network ?? "sepolia"))}
+                href={widgetGuidePath("swap", network ?? "sepolia")}
               >
                 Swap guide
               </Link>

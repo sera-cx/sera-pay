@@ -1,6 +1,5 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { useLocation } from "wouter";
-import { withDemoAccess } from "@shared/demo-access";
 import { routeQrRequestId } from "./qr-request-path";
 import { clearAcceptParams, hasAcceptParams } from "./accept-url";
 import {
@@ -45,7 +44,7 @@ export function useWidgetNetworkPreference(
   function selectNetwork(next: WidgetNetwork) {
     if (next === network) return;
     if (routeQrRequestId(path)) {
-      navigate(withDemoAccess(`/accept?network=${next}#qr-requests`, search));
+      navigate(`/accept?network=${next}#qr-requests`);
       return;
     }
     const updated = acceptDemo ? clearAcceptParams(search) : new URLSearchParams(search);

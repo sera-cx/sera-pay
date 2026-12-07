@@ -82,7 +82,18 @@ it.each(["accept", "swap", "transfer", "set-rate"])("serves shareable metadata o
   expect(html).toContain('rel="manifest"');
 });
 
-it.each(["/", "/?network=live", "/accept", "/pay/example", "/swap/guidebook", "/transfer/guide/extra"])(
+it.each(["accept", "swap", "transfer", "set-rate"])("publishes the canonical %s demo without wallet or request parameters", (flow) => {
+  const path = "/" + flow;
+  const metadata = guideMetadata(path + "/?network=live&reference=private-reference")!;
+  expect(metadata).toEqual(guideMetadata(path));
+  const html = renderGuideMetadata(template, metadata);
+  expectShareCard(html, "website", site + path, metadata);
+  expect(html).toContain('<link rel="canonical" href="' + site + path + '"');
+  expect(html).toContain('"@type":"WebApplication"');
+  expect(html).not.toContain("private-reference");
+});
+
+it.each(["/", "/?network=live", "/demo", "/accept?payment=legacy", "/accept/requests/merchant-id", "/pay/example", "/swap/guidebook", "/transfer/guide/extra"])(
   "keeps the regular page template for %s",
   (path) => { expect(guideMetadata(path)).toBeNull(); },
 );

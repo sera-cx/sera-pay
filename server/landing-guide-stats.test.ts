@@ -25,6 +25,20 @@ describe("homepage guide statistics", () => {
     expect(html).not.toMatch(/\{\{[\w-]+\.\w+\}\}/);
   });
 
+  it("opens Accept from each demo link and the installed app", () => {
+    const html = readFileSync(new URL("../client/landing.html", import.meta.url), "utf8");
+    const links = [...html.matchAll(/<a\b[^>]*href="([^"]+)"[^>]*>\s*(?:Try|Open) the demo\s*<\/a>/g)];
+    expect(links.map(link => link[1])).toEqual(["/accept", "/accept", "/accept"]);
+    const manifest = JSON.parse(readFileSync(new URL("../client/public/manifest.json", import.meta.url), "utf8"));
+    expect(manifest.start_url).toBe("/accept");
+    expect(manifest.shortcuts[0].url).toBe("/accept");
+    const sitemap = readFileSync(new URL("../client/public/sitemap.xml", import.meta.url), "utf8");
+    for (const flow of ["accept", "swap", "transfer", "set-rate"]) {
+      expect(sitemap).toContain(`<loc>https://pay.sera.cx/${flow}</loc>`);
+    }
+    expect(sitemap).not.toContain("<loc>https://pay.sera.cx/demo</loc>");
+  });
+
   it("fails the build for a mistyped statistic", () => {
     expect(() => renderLandingGuideStats("{{accept.step}}")).toThrow("{{accept.step}}");
     expect(() => renderLandingGuideStats("{{bogus.checks}}")).toThrow("{{bogus.checks}}");
