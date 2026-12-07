@@ -42,13 +42,8 @@ function isStaticAssetRequest(originalUrl: string): boolean {
 }
 
 function mountLandingPage(app: Express, serveLanding: RequestHandler) {
-  app.get("/", (req, res, next) => {
+  app.get("/", (_req, res, next) => {
     res.set("Cache-Control", "no-store");
-    // Existing merchant QR previews and in-flight Privy callbacks can still target the old homepage.
-    const query = new URLSearchParams(req.originalUrl.slice(1));
-    if (query.has("addr") || query.has("privy_oauth_state") || query.has("privy_oauth_code")) {
-      return res.redirect(302, "/demo" + req.originalUrl.slice(1));
-    }
     next();
   }, serveLanding);
 }
@@ -144,7 +139,7 @@ export function serveStatic(app: Express) {
 
   // fall through to index.html if the file doesn't exist
   app.use("*", (req, res, next) => {
-    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    if (!res.hasHeader("Cache-Control")) res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     const entry = path.resolve(distPath, "index.html");
     const metadata = guideMetadata(req.originalUrl);
     if (!metadata) return res.sendFile(entry);

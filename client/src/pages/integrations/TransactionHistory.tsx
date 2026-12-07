@@ -6,7 +6,6 @@ import {
   ChevronRight,
   RefreshCw,
 } from "lucide-react";
-import { useDemoNavigation } from "./DemoNavigation";
 import { Link } from "wouter";
 import { merchantQrRequestPath, qrRequestLabel } from "./qr-request-path";
 import {
@@ -106,7 +105,6 @@ export function HistoryTable({
   requestDetail?: boolean;
 }) {
   const copy = labels[flow];
-  const demo = useDemoNavigation();
   return (
     <section className="si-history" aria-labelledby="history-title">
       <header className="si-history-heading">
@@ -116,7 +114,7 @@ export function HistoryTable({
         </div>
         <div className="si-history-actions">
           {actions}
-          <Link href={demo.href(widgetGuidePath(flow, network) + "#transactions")}>
+          <Link href={widgetGuidePath(flow, network) + "#transactions"}>
             History guide
           </Link>
         </div>
@@ -182,7 +180,7 @@ export function HistoryTable({
                         </>
                       )}
                       {flow === "accept" && !requestDetail && (row.qrRequestId
-                        ? <Link className="si-history-detail" href={demo.href(merchantQrRequestPath(row.qrRequestId, network))}>{qrRequestLabel(row.qrRequestId)}</Link>
+                        ? <Link className="si-history-detail" href={merchantQrRequestPath(row.qrRequestId, network)}>{qrRequestLabel(row.qrRequestId)}</Link>
                         : <small>No linked QR request</small>)}
                       <span className="si-history-mobile-date">
                         <HistoryDate at={row.at} />
@@ -209,7 +207,7 @@ export function HistoryTable({
                       {row.receiptId ? (
                         <a
                           className="si-history-detail"
-                          href={`/wallet/receipt/${encodeURIComponent(row.receiptId)}`}
+                          href={`/pay/demo/receipt/${encodeURIComponent(row.receiptId)}`}
                         >
                           Receipt
                         </a>

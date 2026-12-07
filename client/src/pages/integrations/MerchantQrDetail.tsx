@@ -1,4 +1,3 @@
-import { useDemoNavigation } from "./DemoNavigation";
 import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
@@ -266,7 +265,6 @@ function RequestDetails({ id, ...scope }: MerchantQrScope & { id: string }) {
 export default function MerchantQrDetail({ id }: { id: string }) {
   const session = useWidgetSession();
   const { network } = useWidgetNetwork();
-  const demo = useDemoNavigation();
   const owner = session.walletAddress?.toLowerCase();
   return (
     <div className="si-page">
@@ -276,9 +274,9 @@ export default function MerchantQrDetail({ id }: { id: string }) {
           <>
             <Link
               className="si-qr-back"
-              href={demo.allowed ? demo.href(widgetDemoPath("accept", network) + "#qr-requests") : "/transactions"}
+              href={widgetDemoPath("accept", network) + "#qr-requests"}
             >
-              <ArrowLeft size={15} /> {demo.allowed ? "Generated QR requests" : "Transactions"}
+              <ArrowLeft size={15} /> Generated QR requests
             </Link>
             {!session.ready ? (
               <DetailLoading />

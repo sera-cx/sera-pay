@@ -2,82 +2,21 @@ import express from "express";
 import { once } from "node:events";
 import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { isDemoAccessAllowed, isFeatureDemoPage, withDemoAccess } from "../shared/demo-access";
-import { featureDemoAccess } from "./feature-demo-access";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { featureDemoPages } from "./feature-demo-pages";
 
 const features = ["accept", "swap", "transfer", "set-rate"];
 const productionHost = "pay.sera.cx";
-const publicRoutes = ["/", "/demo", "/pay/signed-link", "/wallet/pay/signed-link", "/accept?payment=legacy"];
-const invalidQueries = [
-  "", "network=sepolia", "testing", "testing=0", "testing=true",
-  "testing=01", "Testing=1", "testing=1&testing=1", "testing=1&testing=0",
-];
+const qr = "/accept/requests/aa24e169-1a64-4b17-86be-bb36ecbb3511";
 
-describe("feature demo access", () => {
-  it.each(invalidQueries)("requires one exact testing=1 on a public origin (%s)", query => {
-    expect(isDemoAccessAllowed(productionHost, new URLSearchParams(query))).toBe(false);
-  });
-
-  it("accepts testing=1 alongside the demo's own fields", () => {
-    expect(isDemoAccessAllowed(productionHost, "?network=live&testing=1&amount=2")).toBe(true);
-  });
-
-  it.each(["localhost", "127.0.0.1", "[::1]"])("allows direct testing on %s without a query", hostname => {
-    expect(isDemoAccessAllowed(hostname, "")).toBe(true);
-  });
-
-  it.each(["localhost.example.org", "127.0.0.1.example.org", "notlocalhost"])(
-    "treats %s as a remote host", hostname => {
-      expect(isDemoAccessAllowed(hostname, "")).toBe(false);
-    },
-  );
-
-  it.each(features)("classifies the %s demo and keeps its guide public", flow => {
-    for (const suffix of ["", "/"]) {
-      expect(isFeatureDemoPage("/" + flow + suffix, "")).toBe(true);
-      expect(isFeatureDemoPage("/" + flow + "/guide" + suffix, "")).toBe(false);
-    }
-  });
-
-  it("includes merchant QR details and excludes the public customer and merchant routes", () => {
-    expect(isFeatureDemoPage("/accept/requests/aa24e169-1a64-4b17-86be-bb36ecbb3511", "")).toBe(true);
-    for (const route of publicRoutes) {
-      const url = new URL(route, "https://" + productionHost);
-      expect(isFeatureDemoPage(url.pathname, url.searchParams), route).toBe(false);
-    }
-    expect(isFeatureDemoPage("/swap", "?payment=legacy")).toBe(true);
-  });
-
-  it("carries a valid flag once and preserves the destination's fields and fragment", () => {
-    const destination = "/accept/guide?network=live#setup";
-    const flagged = withDemoAccess(destination, "?testing=1&reference=private");
-    const { pathname, searchParams, hash } = new URL(flagged, "https://" + productionHost);
-    expect(pathname).toBe("/accept/guide");
-    expect(searchParams.getAll("testing")).toEqual(["1"]);
-    expect(searchParams.get("network")).toBe("live");
-    expect(searchParams.has("reference")).toBe(false);
-    expect(hash).toBe("#setup");
-    expect(withDemoAccess(flagged, new URLSearchParams("testing=1"))).toBe(flagged);
-    expect(withDemoAccess(destination, "testing=0")).toBe(destination);
-  });
-
-  it("keeps public checkout URLs and external destinations intact when sharing from a demo", () => {
-    for (const target of ["/demo", "/pay/signed-link", "/pay/demo/signed-link", "/accept?payment=legacy", "https://docs.sera.cx/"]) {
-      expect(withDemoAccess(target, "testing=1")).toBe(target);
-    }
-  });
-});
-
-describe("feature demo page requests in production", () => {
+describe("public demo page requests", () => {
   let server: Server;
   let port: number;
 
   beforeAll(async () => {
-    vi.stubEnv("NODE_ENV", "production");
     const app = express();
     app.set("trust proxy", 1);
-    app.use(featureDemoAccess);
+    app.use(featureDemoPages);
     app.use((_request, response) => response.send("page"));
     server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -85,15 +24,11 @@ describe("feature demo page requests in production", () => {
   });
 
   afterAll(async () => {
-    vi.unstubAllEnvs();
     if (server?.listening) await new Promise<void>(resolve => server.close(() => resolve()));
   });
 
-  async function page(path: string, host = productionHost, method = "GET", forwardedHost?: string) {
-    const req = request({
-      host: "127.0.0.1", port, path, method,
-      headers: { Host: host, ...(forwardedHost && { "X-Forwarded-Host": forwardedHost }) },
-    });
+  async function page(path: string, method = "GET", host = productionHost) {
+    const req = request({ host: "127.0.0.1", port, path, method, headers: { Host: host } });
     const result = once(req, "response");
     req.end();
     const [response] = await result;
@@ -102,50 +37,71 @@ describe("feature demo page requests in production", () => {
     return { status: response.statusCode, headers: response.headers, body };
   }
 
-  it.each(["GET", "HEAD"])("gates all four pages for %s and prevents caching or indexing", async method => {
-    for (const feature of features) {
-      for (const [query, expected] of [["", 404], ["?testing=1", 200]] as const) {
-        const response = await page("/" + feature + query, productionHost, method);
-        expect(response.status).toBe(expected);
-        expect(response.headers["cache-control"]).toContain("no-store");
-        expect(response.headers["x-robots-tag"]).toContain("noindex");
+  it.each(["GET", "HEAD"])("opens all feature pages and guides without a testing parameter (%s)", async method => {
+    for (const flow of features) {
+      for (const suffix of ["", "/?network=sepolia", "/guide"]) {
+        const path = "/" + flow + suffix;
+        const response = await page(path, method);
+        expect(response.status, path).toBe(200);
+        expect(response.headers["x-robots-tag"], path).toBeUndefined();
         if (method === "HEAD") expect(response.body).toBe("");
-        if (expected === 404) expect(response.body).not.toBe("page");
       }
     }
   });
 
-  it.each(["localhost:3000", "127.0.0.1:3000", "[::1]:3000"])(
-    "permits a local production build on %s with either URL", async host => {
-      expect((await page("/swap", host)).status).toBe(200);
-      expect((await page("/swap?testing=1", host)).status).toBe(200);
+  it.each(["/demo", "/demo/"])("points the old merchant entry %s to Accept on local and public hosts", async path => {
+    for (const host of [productionHost, "localhost:3000"]) {
+      for (const method of ["GET", "HEAD"]) {
+        const response = await page(path, method, host);
+        expect(response.status).toBe(302);
+        expect(response.headers.location).toBe("/accept");
+        expect(response.headers["cache-control"]).toContain("no-store");
+      }
+    }
+  });
+
+  it.each(["/demo", "/accept", "/swap", "/transfer/guide", qr])(
+    "cleans old bookmarked testing flags and preserves every other query value on %s", async path => {
+      const response = await page(path + "?network=live&testing=1&reference=INV%2F22&testing=0&tag=a&tag=b");
+      expect(response.status).toBe(302);
+      const clean = new URL(response.headers.location!, "https://" + productionHost);
+      expect(clean.pathname).toBe(path === "/demo" ? "/accept" : path);
+      expect([...clean.searchParams]).toEqual([["network", "live"], ["reference", "INV/22"], ["tag", "a"], ["tag", "b"]]);
+      expect((await page(clean.pathname + clean.search)).status).toBe(200);
     },
   );
 
-  it("treats the public host as remote even when a forwarded host claims localhost", async () => {
-    expect((await page("/swap", productionHost + ":443", "GET", "localhost")).status).toBe(404);
-  });
+  it.each(["?addr=merchant&chainId=1", "?privy_oauth_state=state&privy_oauth_code=code"])(
+    "forwards old homepage merchant returns directly to Accept while preserving %s", async query => {
+      const response = await page("/" + query);
+      expect(response.status).toBe(302);
+      expect(response.headers.location).toBe("/accept" + query);
+      expect(response.headers["cache-control"]).toContain("no-store");
+      expect(response.headers["referrer-policy"]).toBe("no-referrer");
+    },
+  );
 
-  it("applies the gate to escaped and trailing-slash versions of the same URL", async () => {
-    for (const path of ["/%73wap", "/set-rate/", "/%61ccept/requests/abc?network=live"]) {
-      expect((await page(path)).status).toBe(404);
-    }
-  });
-
-  it("keeps articles and existing merchant and customer pages accessible", async () => {
-    for (const path of [...features.map(flow => "/" + flow + "/guide"), ...publicRoutes]) {
+  it.each(["/", "/pay/signed-link?testing=1", "/wallet/pay/signed-link", "/settings", "/demo-extra", "/demo/other"])(
+    "leaves unrelated routes alone (%s)", async path => {
       const response = await page(path);
-      expect(response.status, path).toBe(200);
-      expect(response.headers["x-robots-tag"], path).toBeUndefined();
-    }
-    expect((await page("/accept/requests/aa24e169-1a64-4b17-86be-bb36ecbb3511")).status).toBe(404);
-  });
+      expect(response.status).toBe(200);
+      expect(response.headers.location).toBeUndefined();
+    },
+  );
 
-  it("serves signed demo checkouts without a flag and keeps their URLs private", async () => {
-    const result = await page("/pay/demo/signed-link");
-    expect(result.status).toBe(200);
-    expect(result.headers["cache-control"]).toContain("no-store");
-    expect(result.headers["x-robots-tag"]).toContain("noindex");
-    expect(result.headers["referrer-policy"]).toBe("no-referrer");
+  it.each([qr, "/pay/demo/signed-link", "/pay/demo/receipt/tx", "/pay/demo/history/wallet", "/accept?payment=legacy"])(
+    "keeps customer and merchant detail routes private while allowing the app to handle %s", async path => {
+      const response = await page(path);
+      expect(response.status).toBe(200);
+      expect(response.headers["cache-control"]).toContain("private, no-store");
+      expect(response.headers["x-robots-tag"]).toBe("noindex, nofollow");
+      expect(response.headers["referrer-policy"]).toBe("no-referrer");
+    },
+  );
+
+  it("never redirects a POST", async () => {
+    const response = await page("/demo?testing=1", "POST");
+    expect(response.status).toBe(200);
+    expect(response.headers.location).toBeUndefined();
   });
 });

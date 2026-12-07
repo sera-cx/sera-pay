@@ -9,7 +9,7 @@ import {
   type WalletAccessRequest,
   type WalletProvider,
 } from "./sera-wallet-access";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { WidgetNetwork } from "@shared/integration-widget";
 import {
   widgetBalancesSchema,
@@ -144,7 +144,7 @@ export function useSeraBalances(
   const limitQueryKey = ["wallet-key-limit", network, owner];
   const limitStorageKey = "serapay:wallet-key-limit:" + scope;
   const limit = useQuery({
-    queryKey: limitQueryKey, enabled: false, staleTime: Infinity,
+    queryKey: limitQueryKey, queryFn: skipToken, staleTime: Infinity,
     initialData: () => { try { return sessionStorage.getItem(limitStorageKey) === "1"; } catch { return false; } },
   });
   function rememberLimit(reached: boolean) {

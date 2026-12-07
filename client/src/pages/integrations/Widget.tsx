@@ -22,7 +22,6 @@ import { getSeraPublicErrorCode } from "@shared/demo/sera-errors";
 import type { WidgetNetwork } from "@shared/integration-widget";
 import { amountStringSchema, directCheckoutLimitMessage, exceedsDirectCheckoutLimit } from "@shared/demo/gateway";
 import { CopyValue } from "./CopyValue";
-import { useDemoNavigation } from "./DemoNavigation";
 import { merchantQrRequestPath, qrRequestsKey } from "./qr-request-path";
 import { Code } from "../swap-guide/components/ui";
 import { catalog, type Flow } from "./catalog";
@@ -139,7 +138,6 @@ function PaymentOutput({ result, network }: {
   result: Extract<WidgetResult, { kind: "payment" | "payment-details" }>;
   network: WidgetNetwork;
 }) {
-  const demo = useDemoNavigation();
   const issued = result.kind === "payment";
   const { profile } = useMerchantBranding();
   const expiresAt = issued ? result.expiresAt : undefined;
@@ -161,7 +159,7 @@ function PaymentOutput({ result, network }: {
       <strong>Payment link expired</strong>
       <p>Start another invoice to get a new payment QR code.</p>
       {summary}
-      {issued && <Link className="si-history-detail" href={demo.href(merchantQrRequestPath(result.qrRequestId, network))}>View request details</Link>}
+      {issued && <Link className="si-history-detail" href={merchantQrRequestPath(result.qrRequestId, network)}>View request details</Link>}
     </div>
   );
 
@@ -197,7 +195,7 @@ function PaymentOutput({ result, network }: {
           <a className="si-button" href={result.url} target="_blank" rel="noreferrer">
             View customer payment page
           </a>
-          <Link className="si-request-details-link" href={demo.href(merchantQrRequestPath(result.qrRequestId, network))}>View request details</Link>
+          <Link className="si-request-details-link" href={merchantQrRequestPath(result.qrRequestId, network)}>View request details</Link>
         </div>
       )}
     </div>

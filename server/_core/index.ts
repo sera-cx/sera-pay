@@ -12,7 +12,7 @@ import { serveStatic, setupVite } from "./vite";
 import { paymentRouter } from "../payment-routes";
 import { menuRouter } from "../menu-routes";
 import { gatewayRouter } from "../gateway-routes";
-import { featureDemoAccess } from "../feature-demo-access";
+import { featureDemoPages } from "../feature-demo-pages";
 import { integrationDemoRouter } from "../demo/router";
 import { validateRuntimeEnv } from "./env";
 import { getContentSecurityPolicyDirectives, getCorsOrigin, reportedCspDirectives } from "./security";
@@ -154,7 +154,7 @@ async function startServer() {
   );
 
   // ── Static / Vite ─────────────────────────────────────────────────────────────
-  app.use(featureDemoAccess);
+  app.use(featureDemoPages);
   if (process.env.NODE_ENV === "development") {
     await setupVite(app, server);
   } else {

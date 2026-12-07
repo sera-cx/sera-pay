@@ -1,4 +1,3 @@
-import { useDemoNavigation } from "./DemoNavigation";
 import { BookOpen } from "lucide-react";
 import { Link } from "wouter";
 import { useSearch } from "wouter/use-browser-location";
@@ -12,7 +11,6 @@ import { TransactionHistory } from "./TransactionHistory";
 import { useWidgetNetwork } from "./DemoNetwork";
 
 export default function Showcase({ flow }: { flow: Flow }) {
-  const demo = useDemoNavigation();
   const rawSearch = useSearch();
   const search = new URLSearchParams(rawSearch);
   const { network } = useWidgetNetwork();
@@ -31,7 +29,7 @@ export default function Showcase({ flow }: { flow: Flow }) {
               guideLink={
                 <Link
                   className="si-button"
-                  href={demo.href(widgetGuidePath(flow, network))}
+                  href={widgetGuidePath(flow, network)}
                 >
                   <BookOpen size={16} aria-hidden="true" />{" "}
                   {catalog[flow].title} API integration guide

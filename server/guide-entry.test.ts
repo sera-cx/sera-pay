@@ -8,7 +8,6 @@ import {
   type WidgetFlow,
   type WidgetNetwork,
 } from "../shared/integration-widget";
-import { DemoNavigationProvider } from "../client/src/pages/integrations/DemoNavigation";
 import { IntegrationNav } from "../client/src/pages/integrations/DemoHeader";
 import IntegrationGuide from "../client/src/pages/integrations/IntegrationGuide";
 import SwapGuide from "../client/src/pages/swap-guide";
@@ -33,53 +32,42 @@ const workflowTerms: Record<WidgetFlow, string[]> = {
   accept: ["single-use", "expiry", "pay_more", "receiv"],
 };
 
-function renderPage(node: React.ReactNode, network: WidgetNetwork, hostname: string, search: string) {
+function renderPage(node: React.ReactNode, network: WidgetNetwork, search: string) {
   return renderToStaticMarkup(
     createElement(Router, {
       ssrPath: "/",
       ssrSearch: "network=" + network + (search ? "&" + search : ""),
-      children: createElement(DemoNavigationProvider, {
-        hostname, search,
-        children: createElement(WidgetNetworkProvider, {
-          value: { network, preferred: network, selectNetwork: () => {} },
-          children: node,
-        }),
+      children: createElement(WidgetNetworkProvider, {
+        value: { network, preferred: network, selectNetwork: () => {} },
+        children: node,
       }),
     }),
   );
 }
 
-function renderGuide(flow: WidgetFlow, network: WidgetNetwork, hostname = "localhost", search = "") {
+function renderGuide(flow: WidgetFlow, network: WidgetNetwork, search = "") {
   const guide = flow === "swap" ? createElement(SwapGuide) : createElement(IntegrationGuide, { flow });
-  return renderPage(guide, network, hostname, search);
+  return renderPage(guide, network, search);
 }
 
 describe.each(widgetFlows)("%s guide entry", (flow) => {
-  it("offers only public guide navigation on the unflagged production guide", () => {
-    const html = renderGuide(flow, "live", "pay.sera.cx");
-    for (const name of widgetFlows) expect(html).toContain(`href="/${name}/guide?network=live"`);
-    expect(html).not.toContain("Open demo");
-    expect(html).not.toContain(`href="${widgetDemoPath(flow, "live")}"`);
-  });
-
-  it("keeps the requested access when navigating among production demos and guides", () => {
-    const search = "testing=1&reference=merchant-only";
-    const guide = renderGuide(flow, "sepolia", "pay.sera.cx", search);
-    expect(guide).toContain(`href="/${flow}?network=sepolia&amp;testing=1"`);
-    const nav = renderPage(createElement(IntegrationNav, { flow }), "sepolia", "pay.sera.cx", search);
-    for (const name of widgetFlows) {
-      expect(guide).toContain(`href="/${name}/guide?network=sepolia&amp;testing=1"`);
-      expect(nav).toContain(`href="/${name}?network=sepolia&amp;testing=1"`);
-    }
-    expect(guide).not.toContain("merchant-only");
-    expect(nav).not.toContain("merchant-only");
-  });
-
-  it("links between localhost demos without asking for the testing parameter", () => {
-    const nav = renderPage(createElement(IntegrationNav, { flow }), "live", "localhost", "");
-    for (const name of widgetFlows) expect(nav).toContain(`href="/${name}?network=live"`);
-    expect(nav).not.toContain("testing=");
-  });
+  it.each(["", "testing=1&reference=merchant-only"])(
+    "links between all public guides and demos using only the selected network (%s)",
+    (search) => {
+      const guide = renderGuide(flow, "live", search);
+      expect(guide).toContain("Open demo");
+      expect(guide).toContain(`href="${widgetDemoPath(flow, "live")}"`);
+      const nav = renderPage(createElement(IntegrationNav, { flow }), "live", search);
+      for (const name of widgetFlows) {
+        expect(guide).toContain(`href="/${name}/guide?network=live"`);
+        expect(nav).toContain(`href="/${name}?network=live"`);
+      }
+      for (const html of [guide, nav]) {
+        expect(html).not.toContain("testing=");
+        expect(html).not.toContain("merchant-only");
+      }
+    },
+  );
 
   it.each(["sepolia", "live"] as const)(
     "offers the standalone %s prompt before manual instructions",
