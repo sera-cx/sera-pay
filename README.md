@@ -22,6 +22,46 @@ Start on Ethereum Sepolia. Each guide includes a copyable implementation prompt,
 - Optional Cloudflare R2 storage for merchant logos and menu item images.
 - Server-side integrations are kept behind API routes so secrets stay out of the browser bundle.
 
+## Spice Flow checkout funding
+
+On signed Ethereum mainnet links at `/pay/:encoded`, `/wallet/pay/:encoded` and
+`/pay/demo/:encoded`, choose USDC and connect the paying wallet. **Fund with
+Spice Flow** quotes the missing USDC on Ethereum. The wallet can use eligible
+balances across nine networks, subject to liquidity. Robinhood Chain accepts
+USDG only. The other networks use eligible USDC or non-stable assets.
+Sepolia keeps the original checkout.
+
+The Robinhood USDG to Ethereum USDC route relies on the unsupported pair
+or network exception in [section 3.8 of the licence](LICENSE#L234-L239).
+Before going live, check Sera’s current networks and tokens. The operator
+must notify the licensor of the pair and network within ten business days
+of first use. If Sera adds coverage, the exception ends 30 days after
+Sera’s official sources show support. Keep the settlement records required
+by section 3.12.
+
+The server checks the signed link, merchant, payer and current payment status
+before quoting and again before funding. Single-use merchant links require a
+verifiable order or payment intent. For a conversion, checkout shows the total maximum
+and funds only the shortfall in Sera’s wallet deposit. Existing balances
+at Sera can reduce the required deposit to zero. A later rate change can require a new quote.
+The demo requires a wallet that supports raw signing for direct transfers
+and on-chain approvals. The checkout estimates 100,000 gas at the current
+gas price per Ethereum payment or approval and budgets another 100,000
+for an external Ethereum funding transfer. Actual network fees may vary.
+
+The payer reviews the source, maximum debit, fees and any gas purchase before
+funding. After delivery, SeraPay refreshes the balance and any conversion rate.
+The payer then confirms the merchant payment separately. Only SeraPay's
+payment flow handles stablecoin conversion, merchant credit and receipts.
+
+Use the existing wallet provider once per checkout. For a Spicenet-hosted
+installation, Spicenet manages the Privy app and approved origins. Set
+`VITE_PRIVY_APP_ID` at build time and use the same app for server verification
+(`PRIVY_APP_ID` defaults to `VITE_PRIVY_APP_ID`). Keep server credentials private.
+Keep the existing wallet identity for an established installation. The
+funding networks in `client/src/lib/checkout-chains.ts` are separate from
+Sera's settlement network selector.
+
 ## Project Structure
 
 ```txt

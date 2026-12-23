@@ -1,7 +1,12 @@
+import { checkoutAttemptStatus, orderReceiveTarget, originalSwapInput } from "@/lib/checkout-attempt";
+import { CheckoutFunding } from "@/components/CheckoutFunding";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useParams } from "wouter";
-import { usePrivy, useWallets } from "@privy-io/react-auth";
-import { parseUnits } from "viem";
+import { getOwnedWalletSelection } from "@/lib/owned-wallet";
+import { assertSeraSigner, getSeraWalletProvider } from "@/lib/sera-signer";
+import { readCheckoutBalance, verifyFundingLink } from "@/lib/checkout-funding";
+import { useActiveWallet, usePrivy, useWallets } from "@privy-io/react-auth";
+import { formatUnits, parseUnits } from "viem";
 import { ChevronDown, ChevronRight, Wallet } from "lucide-react";
 import { type Stablecoin } from "@/lib/stablecoins";
 import { decodeCheckoutPayload, getCrossCurrencyReceiveLabel, isQuoteStaleError, LIVE_PAYMENT_CHAIN_ID, PaymentApiError, paymentFailureMessage, readPaymentApiJson, seraRateErrorMessage, TEST_PAYMENT_CHAIN_ID, type PaymentRequest } from "@/lib/payment";
@@ -44,22 +49,6 @@ function HeaderNetworkBadge({ isTestnet }: { isTestnet: boolean }) {
   );
 }
 
-const CHAIN_METADATA: Record<number, {
-  chainId: string;
-  chainName: string;
-  nativeCurrency: { name: string; symbol: string; decimals: number };
-  rpcUrls: string[];
-  blockExplorerUrls: string[];
-}> = {
-  11155111: {
-    chainId: "0xaa36a7",
-    chainName: "Sepolia",
-    nativeCurrency: { name: "Sepolia ETH", symbol: "ETH", decimals: 18 },
-    rpcUrls: [import.meta.env.VITE_SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com"],
-    blockExplorerUrls: ["https://sepolia.etherscan.io"],
-  },
-};
-
 const RATE_TTL_SECONDS = 60; // 1 minute before rate expires
 const PAYMENT_ATTEMPT_MAX_MS = 5 * 60 * 1000;
 const MAX_SWAP_QUOTE_RETRIES = 5;
@@ -72,19 +61,6 @@ function formatTokenAmount(value: number) {
 function parseDisplayAmount(value?: string | null) {
   const parsed = Number(String(value ?? "").replace(/[~,]/g, ""));
   return Number.isFinite(parsed) ? parsed : NaN;
-}
-
-async function switchPaymentChain(provider: any, chainId: number) {
-  const hexChainId = `0x${chainId.toString(16)}`;
-  try {
-    await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: hexChainId }] });
-  } catch (switchErr: any) {
-    if (switchErr?.code === 4902 && CHAIN_METADATA[chainId]) {
-      await provider.request({ method: "wallet_addEthereumChain", params: [CHAIN_METADATA[chainId]] });
-      return;
-    }
-    throw switchErr;
-  }
 }
 
 /**
@@ -122,15 +98,6 @@ async function addTokenToWallet(
   // Anything else (undefined/null from a wallet that ignores the method) is
   // not evidence the token was added, so it must not be reported as success.
   return added === true;
-}
-
-async function getActiveWalletAddress(provider: any, fallbackAddress?: string) {
-  const accounts = await provider.request({ method: "eth_requestAccounts" }).catch(async () => {
-    return provider.request({ method: "eth_accounts" }).catch(() => []);
-  });
-  const address = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : String(fallbackAddress || "");
-  if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new Error("No wallet account selected");
-  return address.toLowerCase();
 }
 
 async function getWalletTokenAllowance(provider: any, tokenAddress: string, walletAddress: string, spenderAddress: string): Promise<bigint> {
@@ -176,6 +143,7 @@ async function approveWalletToken(
     chainId: `0x${chainId.toString(16)}`,
   };
   await provider.request({ method: "eth_estimateGas", params: [transaction] });
+  await assertSeraSigner(provider, walletAddress, chainId);
   const txHash = await provider.request({ method: "eth_sendTransaction", params: [transaction] });
   if (typeof txHash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
     throw new Error("Your wallet did not return a valid token approval transaction.");
@@ -432,6 +400,15 @@ type PersistedSeraSwapAttempt = {
   };
 };
 
+function unsignedQuoteFor(attempt: PersistedSeraSwapAttempt | null, encoded: string | undefined,
+  payer: string | undefined, receiveCoin: string | undefined) {
+  if (!attempt || attempt.submitPayload || !payer || !encoded || !receiveCoin ||
+      !attempt.key.startsWith([encoded, payer.toLowerCase(), 1, "USDC", receiveCoin, ""].join(":"))) return;
+  return { txId: attempt.transactionId, previousQuoteUuid: attempt.quoteUuid };
+}
+
+class FundingChanged extends Error {}
+
 const SERA_SWAP_ATTEMPT_STORAGE_KEY = "serapay:active-sera-swap-attempt:v1";
 
 function readPersistedSeraSwapAttempt(): PersistedSeraSwapAttempt | null {
@@ -468,10 +445,13 @@ function writePersistedSeraSwapAttempt(attempt: PersistedSeraSwapAttempt | null)
 
 export default function PayPage() {
   const { encoded } = useParams<{ encoded: string }>();
-  const { ready, authenticated, login } = usePrivy();
-  const { wallets } = useWallets();
+  const { ready, authenticated, login, user } = usePrivy();
+  const { wallets, ready: walletsReady } = useWallets();
+  const { wallet: active } = useActiveWallet();
   const isConnected = authenticated;
 
+  const [fundingOpen, setFundingOpen] = useState(false);
+  const [balanceRefresh, setBalanceRefresh] = useState(0);
   const [phase, setPhase] = useState<Phase>("loading");
   const [req, setReq] = useState<PaymentRequest | null>(null);
   const [selectedCoin, setSelectedCoin] = useState<Stablecoin | null>(null);
@@ -490,6 +470,8 @@ export default function PayPage() {
   const [addrCopied, setAddrCopied] = useState(false);
 
   // Live FX state
+  const [swapRequested, setSwapRequested] = useState<string>();
+  const [swapMaximum, setSwapMaximum] = useState<string>();
   const [payAmount, setPayAmount] = useState<string | null>(null);
   const [receiveAmount, setReceiveAmount] = useState<string | null>(null);
   const [displayRate, setDisplayRate] = useState<string | null>(null); // e.g. "1 XSGD ≈ 3.52 MYRT"
@@ -541,7 +523,8 @@ export default function PayPage() {
 
   // Compute itemised order total in the currently selected payment coin.
   useEffect(() => {
-    if (!req?.orderItems || req.orderItems.length === 0 || !selectedCoin) {
+    if (!req?.orderItems || req.amount || req.orderItems.length === 0 || !selectedCoin) {
+      setUnifiedLoading(false);
       setUnifiedAmount(null); setUnifiedCoin(null); setUnifiedNote(null); setReceiveAmount(null);
       setOrderMinimumPayAmount(null);
       orderPaymentCoinRef.current = null;
@@ -608,7 +591,7 @@ export default function PayPage() {
   const selectedCoinSupported = Boolean(selectedCoin && supportedCoins.some((coin) => coin.symbol === selectedCoin.symbol));
   // True when the payment request has no fixed amount — customer types their own amount
   const isOpenAmount = !hasOrderItems && !req?.amount;
-  const showEditableAmount = isOpenAmount || hasOrderItems;
+  const showEditableAmount = !req?.amount;
 
   useEffect(() => {
     if (!payAmount) {
@@ -642,7 +625,33 @@ export default function PayPage() {
     wallet was about to pay or what it held.
   */
   const [walletBalance, setWalletBalance] = useState<string | null>(null);
-  const activeWalletAddress = wallets?.[0]?.address;
+  const [fundingPayer, setFundingPayer] = useState<string>();
+  const owned = getOwnedWalletSelection(user, wallets, active?.address);
+  const paymentWallet = (fundingPayer ? owned.choices.find(choice => choice.address === fundingPayer) : owned.selected)?.connected;
+  const activeWalletAddress = paymentWallet?.address;
+  useEffect(() => { setFundingPayer(undefined); }, [encoded, authenticated, user?.id]);
+
+  // A completed swap in another checkout must not keep funding disabled here.
+  // Keep the existing Sera attempt when its status is uncertain or it belongs
+  // to this link, so the normal payment handler can resume it.
+  useEffect(() => {
+    const previous = seraAttemptRef.current;
+    if (!previous?.submitPayload || !encoded || previous.key.startsWith(encoded + ":")) return;
+    const controller = new AbortController();
+    void fetch("/api/payment/status/" + encodeURIComponent(previous.transactionId), {
+      cache: "no-store", signal: controller.signal,
+    }).then(async response => {
+      if (!response.ok) return;
+      const result = await response.json();
+      if (!controller.signal.aborted && seraAttemptRef.current === previous &&
+          ["confirmed", "failed", "canceled"].includes(result.status)) {
+        seraAttemptRef.current = null;
+        if (readPersistedSeraSwapAttempt()?.transactionId === previous.transactionId) writePersistedSeraSwapAttempt(null);
+        setBalanceRefresh(value => value + 1);
+      }
+    }).catch(() => { /* retain the signed attempt until its outcome is known */ });
+    return () => controller.abort();
+  }, [encoded]);
   useEffect(() => {
     setWalletBalance(null);
     const tokenAddress = String(selectedCoin?.contractAddress || "");
@@ -676,7 +685,7 @@ export default function PayPage() {
       } catch { /* leave the line hidden rather than show a wrong figure */ }
     })();
     return () => { cancelled = true; };
-  }, [activeWalletAddress, selectedCoin?.contractAddress, selectedCoin?.decimals, chainId]);
+  }, [activeWalletAddress, selectedCoin?.contractAddress, selectedCoin?.decimals, chainId, balanceRefresh]);
 
 
   useEffect(() => {
@@ -814,7 +823,7 @@ export default function PayPage() {
   // Fetch rate when coin/req changes
   useEffect(() => {
     if (!req?.receiveCoin || !selectedCoin) { setPayAmount(null); setDisplayRate(null); return; }
-    if (req.orderItems?.length) return;
+    if (req.orderItems?.length && !req.amount) return;
     if (!req.amount) { setPayAmount(null); setDisplayRate(null); return; }
     fetchRate(req.receiveCoin, selectedCoin.symbol, req.amount, chainId);
   }, [selectedCoin, req, fetchRate, chainId]);
@@ -825,7 +834,7 @@ export default function PayPage() {
     const interval = setInterval(() => {
       const remaining = Math.max(0, Math.round((rateExpiry - Date.now()) / 1000));
       setCountdown(remaining);
-      if (remaining === 0 && req?.orderItems?.length && selectedCoin) {
+      if (remaining === 0 && req?.orderItems?.length && !req.amount && selectedCoin) {
         setRateRefreshKey(value => value + 1);
       } else if (remaining === 0 && req?.receiveCoin && selectedCoin && req.amount) {
         // Auto-refresh
@@ -910,14 +919,15 @@ export default function PayPage() {
     setTxError("");
     setPaymentReceived(false);
     swapReceiveAmountRef.current = null;
+    setSwapMaximum(undefined);
+    setSwapRequested(undefined);
     try {
-      const wallet = wallets?.[0];
+      const wallet = paymentWallet;
       if (!wallet) throw new Error("No wallet connected");
-      const provider = await wallet.getEthereumProvider();
       const cid = req.chainId ?? LIVE_PAYMENT_CHAIN_ID;
-
-      await switchPaymentChain(provider, cid);
-      const activeWalletAddress = await getActiveWalletAddress(provider, wallet.address);
+      const provider = await getSeraWalletProvider(wallet, cid);
+      const activeWalletAddress = wallet.address.toLowerCase();
+      await assertSeraSigner(provider, activeWalletAddress, cid);
 
       const sendAmount = normalizeDecimalAmountText(finalPayAmount.replace(/,/g, ""));
       // What the merchant must receive, in the RECEIVE coin: the order total
@@ -989,7 +999,12 @@ export default function PayPage() {
         // new one. The server's submit claim is idempotent for this tx/quote;
         // sessionStorage keeps the same authorization across a page reload.
         const priorStoredAttempt = seraAttemptRef.current;
-        if (priorStoredAttempt?.submitPayload && priorStoredAttempt.key !== seraAttemptKey) {
+        const sameCheckout = (attempt: PersistedSeraSwapAttempt) => attempt.key.startsWith(
+          [encoded || "open", activeWalletAddress, cid, selectedCoin.symbol, req.receiveCoin, ""].join(":"));
+        const expectedAttempt = (id: string) => ({
+          id, payer: activeWalletAddress, recipient: req.receiverAddress, receiveCoin: req.receiveCoin, chainId: cid,
+        });
+        if (priorStoredAttempt?.submitPayload && !sameCheckout(priorStoredAttempt)) {
           let priorStatus: any = null;
           try {
             const statusRes = await fetch(`/api/payment/status/${encodeURIComponent(priorStoredAttempt.transactionId)}`, {
@@ -1011,7 +1026,7 @@ export default function PayPage() {
 
         const storedAttempt = seraAttemptRef.current;
         if (storedAttempt?.submitPayload) {
-          setTxId(storedAttempt.transactionId);
+          setSwapRequested(originalSwapInput(storedAttempt.key));
           let storedStatus: any = null;
           try {
             const statusRes = await fetch(`/api/payment/status/${encodeURIComponent(storedAttempt.transactionId)}`, {
@@ -1022,6 +1037,9 @@ export default function PayPage() {
             // Re-submitting the same immutable authorization is safe even if
             // the status read is unavailable.
           }
+          const snapshot = checkoutAttemptStatus(storedStatus, expectedAttempt(storedAttempt.transactionId));
+          if (storedStatus && !snapshot) throw new PaymentApiError(409, "previous_payment_pending");
+          if (snapshot?.next === "watch") swapReceiveAmountRef.current = snapshot.amount;
           if (storedStatus?.status === "confirmed") {
             rememberSeraAttempt(null);
             if (storedStatus.txHash) setTxHash(String(storedStatus.txHash));
@@ -1029,6 +1047,7 @@ export default function PayPage() {
             return;
           }
           if (storedStatus?.status === "confirming" || storedStatus?.status === "received") {
+            setTxId(storedAttempt.transactionId);
             if (storedStatus.status === "received") {
               setPaymentReceived(true);
               if (storedStatus.txHash) setTxHash(String(storedStatus.txHash));
@@ -1040,6 +1059,14 @@ export default function PayPage() {
             throw new PaymentApiError(409, storedStatus.errorCode || storedStatus.status);
           }
 
+          // A changed amount is not consent to replay a different payment.
+          // Keep the original signed attempt until its status is known.
+          if (storedAttempt.key !== seraAttemptKey) {
+            const original = originalSwapInput(storedAttempt.key);
+            if (original) setPayAmount(original);
+            throw new PaymentApiError(409, "previous_payment_pending");
+          }
+          setTxId(storedAttempt.transactionId);
           try {
             const recoveryRes = await fetch("/api/payment/swap/submit", {
               method: "POST",
@@ -1068,10 +1095,48 @@ export default function PayPage() {
               throw recoveryError;
             }
           }
+        } else if (storedAttempt && sameCheckout(storedAttempt)) {
+          const result = await fetch("/api/payment/status/" + encodeURIComponent(storedAttempt.transactionId), {
+            cache: "no-store", signal: AbortSignal.timeout(12_000),
+          });
+          const snapshot = checkoutAttemptStatus(result.ok ? await result.json() : null,
+            expectedAttempt(storedAttempt.transactionId));
+          if (!snapshot) throw new PaymentApiError(409, "previous_payment_pending");
+          if (snapshot.next === "watch") {
+            setSwapRequested(originalSwapInput(storedAttempt.key));
+            swapReceiveAmountRef.current = snapshot.amount;
+            if (snapshot.hash) setTxHash(snapshot.hash);
+            if (snapshot.status === "confirmed") {
+              rememberSeraAttempt(null);
+              setPhase("success");
+            } else {
+              setPaymentReceived(snapshot.status === "received");
+              setTxId(storedAttempt.transactionId);
+            }
+            return;
+          }
+          if (snapshot.next === "clear") {
+            rememberSeraAttempt(null);
+            quoteTransactionId = "";
+            quoteCapabilityUuid = "";
+          } else {
+            // The rate may have moved. Reprice the same unsigned row in place.
+            quoteTransactionId = storedAttempt.transactionId;
+            quoteCapabilityUuid = storedAttempt.quoteUuid;
+          }
         } else if (storedAttempt && storedAttempt.key !== seraAttemptKey) {
           // An unsigned quote cannot move funds and is safe to abandon when
           // the payer changes checkout details.
           rememberSeraAttempt(null);
+        }
+
+        if (fundingPayer && encoded && selectedCoin.symbol === "USDC" && cid === LIVE_PAYMENT_CHAIN_ID && !quoteTransactionId) {
+          const [check, balance] = await Promise.all([
+            verifyFundingLink(encoded, false, { payerAddress: fundingPayer as `0x${string}`, payAmount: sendAmount,
+              receiveAmount: receiveAmountForQuote || undefined }),
+            readCheckoutBalance(fundingPayer as `0x${string}`),
+          ]);
+          if (check.walletDeposit == null || balance < check.walletDeposit) throw new FundingChanged();
         }
 
         const createSwapQuote = async () => {
@@ -1119,7 +1184,6 @@ export default function PayPage() {
             quoteUuid: quoteCapabilityUuid,
           });
           setTxId(quoteTransactionId);
-          if (quoteData.payAmount) setPayAmount(String(quoteData.payAmount));
           if (quoteData.expectedReceiveAmount) swapReceiveAmountRef.current = String(quoteData.expectedReceiveAmount);
           return quoteData;
         };
@@ -1133,7 +1197,27 @@ export default function PayPage() {
           if (quoteTokenAddress.toLowerCase() !== String(selectedCoin.contractAddress || "").toLowerCase()) {
             throw new Error("This currency changed while the payment was open. Refresh the page before paying.");
           }
-          const required = BigInt(maximumInputRaw);
+          const intent = quoteData?.intentTypedData?.message;
+          if (fundingPayer && (quoteData.chainId !== cid || quoteData.intentTypedData?.domain?.chainId !== cid ||
+              quoteData.intentTypedData?.primaryType !== "Intent" || !sameTypedData(intent, quoteData.quote?.route_params) ||
+              String(quoteData.toAddress).toLowerCase() !== req.receiverAddress.toLowerCase() ||
+              String(intent?.recipient).toLowerCase() !== req.receiverAddress.toLowerCase() ||
+              String(intent?.taker).toLowerCase() !== activeWalletAddress ||
+              String(intent?.inputToken).toLowerCase() !== quoteTokenAddress.toLowerCase() ||
+              String(intent?.outputToken).toLowerCase() !== supportedCoins.find(c => c.symbol === req.receiveCoin)?.contractAddress.toLowerCase())) {
+            throw new Error("The payment details changed. Reopen the signed checkout before paying.");
+          }
+          const deposit = String(quoteData?.quote?.route_params?.initialDepositAmount ?? "");
+          if (!/^\d+$/.test(deposit) || BigInt(maximumInputRaw) <= 0n || BigInt(deposit) > BigInt(maximumInputRaw)) {
+            throw new Error("Sera returned invalid wallet funding terms for this quote.");
+          }
+          const required = BigInt(deposit);
+          if (fundingPayer && selectedCoin.symbol === "USDC" && cid === LIVE_PAYMENT_CHAIN_ID &&
+              await readCheckoutBalance(fundingPayer as `0x${string}`) < required) {
+            throw new FundingChanged();
+          }
+          // Keep the original input for retries. The quoted maximum includes gas.
+          setSwapMaximum(formatUnits(BigInt(maximumInputRaw), selectedTokenDecimals));
           return { quoteTokenAddress, required };
         };
 
@@ -1195,6 +1279,7 @@ export default function PayPage() {
                 && sameTypedData(quoteData.permitTypedData, signedPermitTypedData)
                 && sameTypedData(quoteData.permitDeadline ?? null, signedPermitDeadline);
               if (!permitUnchanged) {
+                await assertSeraSigner(provider, activeWalletAddress, cid);
                 permitSignature = await provider.request({
                   method: "eth_signTypedData_v4",
                   params: [activeWalletAddress, JSON.stringify(quoteData.permitTypedData)],
@@ -1206,6 +1291,7 @@ export default function PayPage() {
               submitPermitDeadline = quoteData.permitDeadline;
             }
 
+            await assertSeraSigner(provider, activeWalletAddress, cid);
             const signature = await provider.request({
               method: "eth_signTypedData_v4",
               params: [activeWalletAddress, JSON.stringify(quoteData.intentTypedData)],
@@ -1281,6 +1367,9 @@ export default function PayPage() {
         throw new Error(`Sera did not return valid ${selectedCoin.symbol} token metadata for ${CHAIN_NAMES[cid] || "this network"}`);
       }
       const amountWei = parseUnits(sendAmount, selectedTokenDecimals);
+      if (req.amount && amountWei !== parseUnits(req.amount, selectedTokenDecimals)) {
+        throw new Error("The amount changed. Reopen the signed checkout before paying.");
+      }
       const directAttemptKey = [encoded || "open", activeWalletAddress, cid, selectedCoin.symbol, sendAmount].join(":");
       if (directAttemptRef.current?.key !== directAttemptKey) {
         directAttemptRef.current = { key: directAttemptKey, id: crypto.randomUUID() };
@@ -1312,12 +1401,16 @@ export default function PayPage() {
         throw new Error("This currency changed while the payment was open. Refresh the page before paying.");
       }
 
+      if (fundingPayer && String(createData.toAddress).toLowerCase() !== req.receiverAddress.toLowerCase()) {
+        throw new Error("The merchant address changed. Reopen the signed checkout before paying.");
+      }
       const selector = "0xa9059cbb";
       const paddedTo = createData.toAddress.slice(2).padStart(64, "0");
       const paddedAmount = amountWei.toString(16).padStart(64, "0");
       const transferData = selector + paddedTo + paddedAmount;
 
       const transaction = { from: activeWalletAddress, to: coinAddress, data: transferData, chainId: `0x${cid.toString(16)}` };
+      await assertSeraSigner(provider, activeWalletAddress, cid);
       const hash = await provider.request({
         method: "eth_sendTransaction",
         params: [transaction],
@@ -1331,16 +1424,15 @@ export default function PayPage() {
       });
 
     } catch (e: any) {
-      const message = paymentFailureMessage(e);
-      setTxError(message);
-      if (isWalletCancellation(e) || e?.errorCode === "no_liquidity") {
+      setTxError(e instanceof FundingChanged ? "Sera’s maximum changed. Review your USDC balance before signing." : paymentFailureMessage(e));
+      if (e instanceof FundingChanged || isWalletCancellation(e) || e?.errorCode === "no_liquidity") {
         setTxId("");
         setPhase("select-coin");
       } else {
         setPhase("failed");
       }
     }
-  }, [req, selectedCoin, wallets, requiresSeraSwap, receiveAmount, encoded]);
+  }, [req, selectedCoin, supportedCoins, paymentWallet, fundingPayer, requiresSeraSwap, receiveAmount, encoded]);
 
   const openPrivyLogin = useCallback((loginMethods?: PaymentLoginMethod[]) => {
     try {
@@ -1384,9 +1476,9 @@ export default function PayPage() {
   }, [req?.receiverAddress]);
 
   const handlePay = useCallback(async () => {
-    if (!req || !selectedCoin || !payAmount) return;
+    if (!req || !selectedCoin || !payAmount || fundingOpen) return;
     setTxError("");
-    if (req.orderItems?.length) {
+    if (req.orderItems?.length && !req.amount) {
       setRateLoading(true);
       try {
         const [payTotal, receiveTotal] = await Promise.all([
@@ -1400,11 +1492,8 @@ export default function PayPage() {
           setAmountError(`Minimum amount is ${payTotal.amount} ${selectedCoin.symbol}`);
           return;
         }
-        const receiveTotalNum = parseDisplayAmount(receiveTotal.amount);
-        const finalReceiveAmount =
-          chosenPayNum > minimumPayNum && minimumPayNum > 0 && Number.isFinite(receiveTotalNum) && receiveTotalNum > 0
-            ? (formatDecimalAmount((chosenPayNum / minimumPayNum) * receiveTotalNum) || receiveTotal.amount)
-            : receiveTotal.amount;
+        const finalReceiveAmount = orderReceiveTarget(chosenPayAmount, payTotal.amount,
+          receiveTotal.amount, selectedCoin.symbol === req.receiveCoin);
         setOrderMinimumPayAmount(payTotal.amount);
         setPayAmount(chosenPayAmount);
         setReceiveAmount(finalReceiveAmount);
@@ -1464,7 +1553,7 @@ export default function PayPage() {
     } finally {
       setRateLoading(false);
     }
-  }, [req, selectedCoin, payAmount, executePay, chainId]);
+  }, [req, selectedCoin, payAmount, executePay, chainId, fundingOpen]);
 
   const handleDownloadReceipt = useCallback(async () => {
     const W = 80;
@@ -1472,13 +1561,13 @@ export default function PayPage() {
     const dateStr = now.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
     const timeStr = now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     const invoiceId = `SP-${now.toISOString().slice(0,10).replace(/-/g,"")}${Math.random().toString(36).slice(2,8).toUpperCase()}`;
-    const paidAmount = payAmount || req?.amount || "—";
+    const paidAmount = requiresSeraSwap ? swapMaximum || swapRequested || "—" : payAmount || req?.amount || "—";
     const paidCoin = selectedCoin?.symbol || req?.payCoin || req?.receiveCoin || "";
     // A swap settles in the receive coin: the link's fixed amount (the order
     // total, for a menu checkout) or, for an open-amount link, the figure the
     // quote recorded. Falling through to paidAmount would print the PAY-coin
     // number under the receive coin's name.
-    const receivedAmount = requiresSeraSwap ? (req?.amount || swapReceiveAmountRef.current || paidAmount) : paidAmount;
+    const receivedAmount = requiresSeraSwap ? (swapReceiveAmountRef.current || req?.amount || null) : paidAmount;
     const receivedCoin = requiresSeraSwap ? (req?.receiveCoin || paidCoin) : paidCoin;
     const referenceAmount = !requiresSeraSwap && req?.amount && req.receiveCoin && req.receiveCoin !== paidCoin
       ? `${req.amount} ${req.receiveCoin}`
@@ -1565,12 +1654,12 @@ export default function PayPage() {
       doc.text(value, W - 9, y, { align: "right" });
       y += 5.5;
     };
-    row("Customer Paid:", `${paidAmount} ${paidCoin}`, true);
-    row("Merchant Receives:", `${receivedAmount} ${receivedCoin}`, true);
+    row(requiresSeraSwap ? (swapMaximum ? "Maximum debit" : "Requested amount") : "Customer Paid:", `${paidAmount} ${paidCoin}`, true);
+    if (receivedAmount) row("Merchant Receives:", `${receivedAmount} ${receivedCoin}`, true);
     if (referenceAmount) {
       row("Reference:", referenceAmount);
     }
-    if (isCrossToken) {
+    if (isCrossToken && receivedAmount && !requiresSeraSwap) {
       const rateNum = parseFloat(paidAmount) / parseFloat(receivedAmount);
       row("Rate:", `1 ${receivedCoin} = ${isNaN(rateNum) ? "—" : rateNum.toFixed(4)} ${paidCoin}`);
     }
@@ -1625,7 +1714,7 @@ export default function PayPage() {
       y += 4;
       doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(0, 140, 80);
       doc.text("Total", 9, y);
-      doc.text(`${receivedAmount} ${receivedCoin}`, W - 9, y, { align: "right" });
+      doc.text(receivedAmount ? `${receivedAmount} ${receivedCoin}` : "—", W - 9, y, { align: "right" });
       y += 6;
     }
 
@@ -1646,7 +1735,7 @@ export default function PayPage() {
     doc.text("Zero fees · Instant settlement · Self-custody", W / 2, y, { align: "center" });
 
     doc.save(`serapay-receipt-${invoiceId}.pdf`);
-  }, [req, txHash, payAmount, selectedCoin, merchantName, merchantLogo, requiresSeraSwap]);
+  }, [req, txHash, payAmount, swapMaximum, swapRequested, selectedCoin, merchantName, merchantLogo, requiresSeraSwap]);
 
   const centredWrap: React.CSSProperties = {
     maxWidth: 480, margin: "0 auto", width: "100%",
@@ -1701,9 +1790,9 @@ export default function PayPage() {
           <h2 style={{ fontSize: 22, fontWeight: 800, color: "#0A1F1A", margin: "0 0 6px", letterSpacing: "-0.5px" }}>{t.paymentSuccess}</h2>
           <p style={{ fontSize: 14, color: "rgba(60,60,67,0.6)", margin: "0 0 24px" }}>{merchantName ? `Payment to ${merchantName}` : "Your payment has been submitted on-chain."}</p>
           <div style={{ background: "#F4FBF8", borderRadius: 16, padding: "16px 20px", marginBottom: 16, border: "1px solid rgba(78,206,154,0.2)" }}>
-            <p style={{ fontSize: 12, color: "rgba(60,60,67,0.4)", margin: "0 0 4px", fontWeight: 500 }}>AMOUNT SENT</p>
+            <p style={{ fontSize: 12, color: "rgba(60,60,67,0.4)", margin: "0 0 4px", fontWeight: 500 }}>{requiresSeraSwap ? (swapMaximum ? "MAXIMUM DEBIT" : "REQUESTED AMOUNT") : "AMOUNT SENT"}</p>
             <p style={{ fontSize: 26, fontWeight: 800, color: "#0A1F1A", margin: 0 }}>
-              {payAmount || req?.amount || "—"} <span style={{ color: "#00D1A0" }}>{selectedCoin?.symbol || req?.receiveCoin}</span>
+              {requiresSeraSwap ? swapMaximum || swapRequested || "—" : payAmount || req?.amount || "—"} <span style={{ color: "#00D1A0" }}>{selectedCoin?.symbol || req?.receiveCoin}</span>
             </p>
           </div>
           {/* Itemised order */}
@@ -1736,8 +1825,8 @@ export default function PayPage() {
             Return to SeraPay
           </button>
           {txHash && <a href={`${chainId === TEST_PAYMENT_CHAIN_ID ? "https://sepolia.etherscan.io" : "https://etherscan.io"}/tx/${txHash}`} target="_blank" rel="noreferrer" style={{ display: "block", marginTop: 12, fontSize: 12, color: "#00B88A", textDecoration: "none", fontWeight: 500 }}>View on Etherscan →</a>}
-          {wallets[0]?.address && (
-            <a href={`/wallet/history/${wallets[0].address}`} style={{ display: "block", marginTop: 8, fontSize: 12, color: "rgba(60,60,67,0.4)", textDecoration: "none", fontWeight: 500 }}>View all my payments →</a>
+          {activeWalletAddress && (
+            <a href={`/wallet/history/${activeWalletAddress}`} style={{ display: "block", marginTop: 8, fontSize: 12, color: "rgba(60,60,67,0.4)", textDecoration: "none", fontWeight: 500 }}>View all my payments →</a>
           )}
         </div>
         <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
@@ -1800,7 +1889,7 @@ export default function PayPage() {
         maxWidth={1240}
         compact
         afterLogoContent={<HeaderNetworkBadge isTestnet={isPaymentTestnet} />}
-        walletAddress={wallets[0]?.address || ""}
+        walletAddress={activeWalletAddress || ""}
       />
 
       <div style={{ ...centredWrap, padding: "16px 16px 40px" }}>
@@ -1876,6 +1965,7 @@ export default function PayPage() {
                         inputMode="decimal"
                         placeholder="0.00"
                         value={payAmount ?? ""}
+                        disabled={fundingOpen}
                         autoFocus
                         onChange={e => {
                           const clean = limitDecimalPlaces(e.target.value);
@@ -1888,7 +1978,7 @@ export default function PayPage() {
                         aria-label="Enter payment amount"
                         style={{ fontSize: 36, fontWeight: 800, color: amountError ? "#FF3B30" : "#0A1F1A", border: "none", borderBottom: `2px solid ${amountError ? "#FF3B30" : "rgba(0,209,160,0.4)"}`, outline: "none", background: "transparent", width: 160, textAlign: "right", fontFamily: font, letterSpacing: "-0.5px" }}
                       />
-                      <button onClick={() => setShowCoinSheet(true)} aria-label="Select payment coin" style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <button disabled={fundingOpen} onClick={() => setShowCoinSheet(true)} aria-label="Select payment coin" style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
                         {selectedCoin?.symbol ?? req.payCoin ?? req.receiveCoin ?? "USDT"}
                         <ChevronDown size={16} strokeWidth={2.6} style={{ marginTop: -2 }} />
                       </button>
@@ -1900,7 +1990,7 @@ export default function PayPage() {
                   <>
                     <p style={{ display: "flex", alignItems: "baseline", justifyContent: "center", gap: 8, flexWrap: "wrap", fontSize: 32, fontWeight: 800, color: "#0A1F1A", margin: "0 0 4px", letterSpacing: "-0.5px" }}>
                       <span>{unifiedAmount}</span>
-                      <button onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <button disabled={fundingOpen} onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
                         {selectedCoin?.symbol ?? unifiedCoin}
                         <ChevronDown size={16} strokeWidth={2.6} style={{ marginTop: -2 }} />
                       </button>
@@ -1917,7 +2007,7 @@ export default function PayPage() {
                   <>
                     <p style={{ display: "flex", alignItems: "baseline", justifyContent: "center", gap: 8, flexWrap: "wrap", fontSize: 32, fontWeight: 800, color: "#0A1F1A", margin: "0 0 4px", letterSpacing: "-0.5px" }}>
                       <span>{payAmount}</span>
-                      <button onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <button disabled={fundingOpen} onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
                         {selectedCoin?.symbol ?? req.payCoin ?? req.receiveCoin}
                         <ChevronDown size={16} strokeWidth={2.6} style={{ marginTop: -2 }} />
                       </button>
@@ -1937,7 +2027,7 @@ export default function PayPage() {
                   // Fixed-amount, no pay coin selected yet — show receive amount
                   <p style={{ display: "flex", alignItems: "baseline", justifyContent: "center", gap: 8, flexWrap: "wrap", fontSize: 32, fontWeight: 800, color: "#0A1F1A", margin: 0, letterSpacing: "-0.5px" }}>
                     <span>{req.amount}</span>
-                    <button onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <button disabled={fundingOpen} onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
                       {selectedCoin?.symbol ?? req.payCoin ?? req.receiveCoin}
                       <ChevronDown size={16} strokeWidth={2.6} style={{ marginTop: -2 }} />
                     </button>
@@ -2097,16 +2187,44 @@ export default function PayPage() {
                 {txError}
               </div>
             )}
+            {walletsReady && !paymentWallet && <p role="status" className="mb-3 text-sm text-gray-600">
+              {fundingPayer ? "Reconnect the wallet that received your funding." : "Connect a wallet linked to your signed-in account."}
+            </p>}
+            <CheckoutFunding
+              encoded={encoded || ""} chainId={chainId} payer={activeWalletAddress || ""}
+              coins={supportedCoins}
+              onSelect={coin => { setSelectedCoin(coin); setTxError(""); }}
+              receiveAmount={req.amount || receiveAmount || undefined}
+              refreshQuote={unsignedQuoteFor(seraAttemptRef.current, encoded, activeWalletAddress, req.receiveCoin)}
+              verifyAccess={req.orderItems?.length && !req.amount ? async () => {
+                if (!req.orderItems || !selectedCoin || !payAmount) throw new Error("Sera could not verify this order.");
+                const [payment, receipt] = await Promise.all([
+                  totalOrderItemsInCoin(req.orderItems, req.receiveCoin, selectedCoin.symbol, chainId),
+                  totalOrderItemsInCoin(req.orderItems, req.receiveCoin, req.receiveCoin, chainId),
+                ]);
+                return { maximumPayAmount: payAmount, receiveAmount: orderReceiveTarget(payAmount,
+                  payment.amount, receipt.amount, selectedCoin.symbol === req.receiveCoin) };
+              } : undefined}
+              coin={selectedCoin} amount={payAmount} balance={walletBalance} conversion={requiresSeraSwap}
+              disabled={registryLoading || !!registryError || rateLoading || unifiedLoading || !!amountError || !selectedCoinSupported ||
+                showRateChanged || !!seraAttemptRef.current?.submitPayload || !!(req.expiresAt && Date.now() >= req.expiresAt)}
+              retainPayer={setFundingPayer} onOpenChange={setFundingOpen}
+              onRefresh={() => {
+                setBalanceRefresh(value => value + 1);
+                if (hasOrderItems && !req.amount) setRateRefreshKey(value => value + 1);
+                else if (req.amount && selectedCoin) void fetchRate(req.receiveCoin, selectedCoin.symbol, req.amount, chainId);
+              }}
+            />
             <button
               onClick={handlePay}
               className="serapay-action-primary serapay-shine-button"
-              disabled={!selectedCoin || registryLoading || !!registryError || rateLoading || !paymentAmountReady || !!amountError || !selectedCoinSupported}
+              disabled={fundingOpen || !paymentWallet || !walletsReady || !selectedCoin || registryLoading || !!registryError || rateLoading || !paymentAmountReady || !!amountError || !selectedCoinSupported}
               style={{
                 width: "100%", height: 54, borderRadius: 14, border: "none",
-                background: (selectedCoin && !rateLoading && paymentAmountReady && !amountError && selectedCoinSupported) ? "linear-gradient(135deg, #4ECE9A, #3AB882)" : "rgba(0,0,0,0.08)",
-                color: (selectedCoin && !rateLoading && paymentAmountReady && !amountError && selectedCoinSupported) ? "#fff" : "rgba(60,60,67,0.3)",
+                background: (!fundingOpen && paymentWallet && walletsReady && selectedCoin && !rateLoading && paymentAmountReady && !amountError && selectedCoinSupported) ? "linear-gradient(135deg, #4ECE9A, #3AB882)" : "rgba(0,0,0,0.08)",
+                color: (!fundingOpen && paymentWallet && walletsReady && selectedCoin && !rateLoading && paymentAmountReady && !amountError && selectedCoinSupported) ? "#fff" : "rgba(60,60,67,0.3)",
                 fontSize: 15, fontWeight: 700,
-                cursor: (selectedCoin && !rateLoading && paymentAmountReady && !amountError && selectedCoinSupported) ? "pointer" : "not-allowed",
+                cursor: (!fundingOpen && paymentWallet && walletsReady && selectedCoin && !rateLoading && paymentAmountReady && !amountError && selectedCoinSupported) ? "pointer" : "not-allowed",
               }}
             >
               {rateLoading ? t.calculating : t.confirmAndPay}

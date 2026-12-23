@@ -3399,9 +3399,9 @@ function menuOrderSubmissionOwnerId(order: MenuOrder, transactionId: string): st
   return owners.length > 1 ? "conflict" : owners[0] ?? null;
 }
 
-function canClaimMenuOrderForSeraSubmission(
+export function canClaimMenuOrderForSeraSubmission(
   order: MenuOrder,
-  transaction: Transaction,
+  transaction: Pick<Transaction, "id" | "merchantId">,
   previousOwner: Transaction | undefined,
 ): boolean {
   if (order.merchantId !== transaction.merchantId) return false;
@@ -3418,9 +3418,9 @@ function canClaimMenuOrderForSeraSubmission(
     && previousOwnerId === null;
 }
 
-function canClaimPaymentIntentForSeraSubmission(
+export function canClaimPaymentIntentForSeraSubmission(
   intent: PaymentIntent,
-  transaction: Transaction,
+  transaction: Pick<Transaction, "id" | "merchantId">,
   previousOwner: Transaction | undefined,
   checkTime: Date,
 ): boolean {

@@ -1,10 +1,11 @@
 import { Suspense, lazy } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { Route, Switch, Redirect } from "wouter";
+import { Route, Switch, Redirect, useRoute } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
-import { PrivyProvider } from "@privy-io/react-auth";
+import { checkoutWalletChains } from "./lib/checkout-chains";
+import { PrivyProvider, SUPPORTED_CHAINS } from "@privy-io/react-auth";
 import { WagmiProvider, createConfig, http } from "wagmi";
 import { mainnet, sepolia } from "wagmi/chains";
 import { AuthProvider } from "./hooks/use-auth";
@@ -65,13 +66,17 @@ const SeraPayVsNowPaymentsPage        = SeoPages("SeraPayVsNowPaymentsPage");
 // https://docs.sera.cx — so those are the only two chains wagmi may report.
 // Mainnet is listed first: wagmi seeds its persisted store from chains[0], so
 // a fresh browser starts on Ethereum rather than a testnet.
-const wagmiConfig = createConfig({
-  chains: [mainnet, sepolia],
+const walletConfig = {
+  chains: [mainnet, sepolia] as const,
   transports: {
     [mainnet.id]:   http(import.meta.env.VITE_MAINNET_RPC_URL || "https://ethereum-rpc.publicnode.com"),
     [sepolia.id]:   http(import.meta.env.VITE_SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com"),
   },
-});
+};
+// Let Privy choose the linked payer. A reconnected extension must not replace
+// that wallet in the SDK inventory when a checkout opens.
+const wagmiConfig = createConfig(walletConfig);
+const checkoutConfig = createConfig({ ...walletConfig, storage: null, multiInjectedProviderDiscovery: false });
 
 function PrivyConfigMissing() {
   return (
@@ -146,7 +151,11 @@ function Router() {
   );
 }
 
+const checkoutChains = checkoutWalletChains(SUPPORTED_CHAINS);
+
 function App() {
+  const [isCheckout] = useRoute("/pay/:encoded");
+  const [isWalletCheckout] = useRoute("/wallet/pay/:encoded");
   if (!privyConfig.appId) {
     return <PrivyConfigMissing />;
   }
@@ -157,6 +166,7 @@ function App() {
         appId={privyConfig.appId}
         clientId={privyConfig.clientId || undefined}
         config={{
+          ...((isCheckout || isWalletCheckout) && { supportedChains: checkoutChains }),
           loginMethods: ["wallet", "email", "google", "twitter", "telegram"],
           // Only override when we actually have our own project; an empty
           // string would be sent to the relay as a project id and rejected,
@@ -182,7 +192,8 @@ function App() {
           },
         }}
       >
-        <WagmiProvider config={wagmiConfig}>
+        <WagmiProvider config={isCheckout || isWalletCheckout ? checkoutConfig : wagmiConfig}
+          reconnectOnMount={!isCheckout && !isWalletCheckout}>
           <ThemeProvider defaultTheme="light">
             <TooltipProvider>
               <AuthProvider>
