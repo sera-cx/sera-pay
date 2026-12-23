@@ -1,3 +1,4 @@
+import { CheckoutFunding } from "@/components/CheckoutFunding";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useParams } from "wouter";
 import { usePrivy, useWallets } from "@privy-io/react-auth";
@@ -472,6 +473,8 @@ export default function PayPage() {
   const { wallets } = useWallets();
   const isConnected = authenticated;
 
+  const [fundingOpen, setFundingOpen] = useState(false);
+  const [balanceRefresh, setBalanceRefresh] = useState(0);
   const [phase, setPhase] = useState<Phase>("loading");
   const [req, setReq] = useState<PaymentRequest | null>(null);
   const [selectedCoin, setSelectedCoin] = useState<Stablecoin | null>(null);
@@ -642,7 +645,10 @@ export default function PayPage() {
     wallet was about to pay or what it held.
   */
   const [walletBalance, setWalletBalance] = useState<string | null>(null);
-  const activeWalletAddress = wallets?.[0]?.address;
+  const [fundingPayer, setFundingPayer] = useState<string>();
+  const paymentWallet = fundingPayer ? wallets.find(wallet => wallet.address.toLowerCase() === fundingPayer) : wallets[0];
+  const activeWalletAddress = paymentWallet?.address;
+  useEffect(() => { setFundingPayer(undefined); }, [encoded, authenticated]);
   useEffect(() => {
     setWalletBalance(null);
     const tokenAddress = String(selectedCoin?.contractAddress || "");
@@ -676,7 +682,7 @@ export default function PayPage() {
       } catch { /* leave the line hidden rather than show a wrong figure */ }
     })();
     return () => { cancelled = true; };
-  }, [activeWalletAddress, selectedCoin?.contractAddress, selectedCoin?.decimals, chainId]);
+  }, [activeWalletAddress, selectedCoin?.contractAddress, selectedCoin?.decimals, chainId, balanceRefresh]);
 
 
   useEffect(() => {
@@ -911,13 +917,16 @@ export default function PayPage() {
     setPaymentReceived(false);
     swapReceiveAmountRef.current = null;
     try {
-      const wallet = wallets?.[0];
+      const wallet = paymentWallet;
       if (!wallet) throw new Error("No wallet connected");
       const provider = await wallet.getEthereumProvider();
       const cid = req.chainId ?? LIVE_PAYMENT_CHAIN_ID;
 
       await switchPaymentChain(provider, cid);
-      const activeWalletAddress = await getActiveWalletAddress(provider, wallet.address);
+      const activeWalletAddress = await getActiveWalletAddress(provider, fundingPayer ? undefined : wallet.address);
+      if (fundingPayer && activeWalletAddress.toLowerCase() !== fundingPayer) {
+        throw new Error("Select the wallet that received the funds before paying.");
+      }
 
       const sendAmount = normalizeDecimalAmountText(finalPayAmount.replace(/,/g, ""));
       // What the merchant must receive, in the RECEIVE coin: the order total
@@ -1340,7 +1349,7 @@ export default function PayPage() {
         setPhase("failed");
       }
     }
-  }, [req, selectedCoin, wallets, requiresSeraSwap, receiveAmount, encoded]);
+  }, [req, selectedCoin, paymentWallet, fundingPayer, requiresSeraSwap, receiveAmount, encoded]);
 
   const openPrivyLogin = useCallback((loginMethods?: PaymentLoginMethod[]) => {
     try {
@@ -1736,8 +1745,8 @@ export default function PayPage() {
             Return to SeraPay
           </button>
           {txHash && <a href={`${chainId === TEST_PAYMENT_CHAIN_ID ? "https://sepolia.etherscan.io" : "https://etherscan.io"}/tx/${txHash}`} target="_blank" rel="noreferrer" style={{ display: "block", marginTop: 12, fontSize: 12, color: "#00B88A", textDecoration: "none", fontWeight: 500 }}>View on Etherscan →</a>}
-          {wallets[0]?.address && (
-            <a href={`/wallet/history/${wallets[0].address}`} style={{ display: "block", marginTop: 8, fontSize: 12, color: "rgba(60,60,67,0.4)", textDecoration: "none", fontWeight: 500 }}>View all my payments →</a>
+          {activeWalletAddress && (
+            <a href={`/wallet/history/${activeWalletAddress}`} style={{ display: "block", marginTop: 8, fontSize: 12, color: "rgba(60,60,67,0.4)", textDecoration: "none", fontWeight: 500 }}>View all my payments →</a>
           )}
         </div>
         <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
@@ -1800,7 +1809,7 @@ export default function PayPage() {
         maxWidth={1240}
         compact
         afterLogoContent={<HeaderNetworkBadge isTestnet={isPaymentTestnet} />}
-        walletAddress={wallets[0]?.address || ""}
+        walletAddress={activeWalletAddress || ""}
       />
 
       <div style={{ ...centredWrap, padding: "16px 16px 40px" }}>
@@ -1876,6 +1885,7 @@ export default function PayPage() {
                         inputMode="decimal"
                         placeholder="0.00"
                         value={payAmount ?? ""}
+                        disabled={fundingOpen}
                         autoFocus
                         onChange={e => {
                           const clean = limitDecimalPlaces(e.target.value);
@@ -1888,7 +1898,7 @@ export default function PayPage() {
                         aria-label="Enter payment amount"
                         style={{ fontSize: 36, fontWeight: 800, color: amountError ? "#FF3B30" : "#0A1F1A", border: "none", borderBottom: `2px solid ${amountError ? "#FF3B30" : "rgba(0,209,160,0.4)"}`, outline: "none", background: "transparent", width: 160, textAlign: "right", fontFamily: font, letterSpacing: "-0.5px" }}
                       />
-                      <button onClick={() => setShowCoinSheet(true)} aria-label="Select payment coin" style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <button disabled={fundingOpen} onClick={() => setShowCoinSheet(true)} aria-label="Select payment coin" style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
                         {selectedCoin?.symbol ?? req.payCoin ?? req.receiveCoin ?? "USDT"}
                         <ChevronDown size={16} strokeWidth={2.6} style={{ marginTop: -2 }} />
                       </button>
@@ -1900,7 +1910,7 @@ export default function PayPage() {
                   <>
                     <p style={{ display: "flex", alignItems: "baseline", justifyContent: "center", gap: 8, flexWrap: "wrap", fontSize: 32, fontWeight: 800, color: "#0A1F1A", margin: "0 0 4px", letterSpacing: "-0.5px" }}>
                       <span>{unifiedAmount}</span>
-                      <button onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <button disabled={fundingOpen} onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
                         {selectedCoin?.symbol ?? unifiedCoin}
                         <ChevronDown size={16} strokeWidth={2.6} style={{ marginTop: -2 }} />
                       </button>
@@ -1917,7 +1927,7 @@ export default function PayPage() {
                   <>
                     <p style={{ display: "flex", alignItems: "baseline", justifyContent: "center", gap: 8, flexWrap: "wrap", fontSize: 32, fontWeight: 800, color: "#0A1F1A", margin: "0 0 4px", letterSpacing: "-0.5px" }}>
                       <span>{payAmount}</span>
-                      <button onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <button disabled={fundingOpen} onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
                         {selectedCoin?.symbol ?? req.payCoin ?? req.receiveCoin}
                         <ChevronDown size={16} strokeWidth={2.6} style={{ marginTop: -2 }} />
                       </button>
@@ -1937,7 +1947,7 @@ export default function PayPage() {
                   // Fixed-amount, no pay coin selected yet — show receive amount
                   <p style={{ display: "flex", alignItems: "baseline", justifyContent: "center", gap: 8, flexWrap: "wrap", fontSize: 32, fontWeight: 800, color: "#0A1F1A", margin: 0, letterSpacing: "-0.5px" }}>
                     <span>{req.amount}</span>
-                    <button onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <button disabled={fundingOpen} onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
                       {selectedCoin?.symbol ?? req.payCoin ?? req.receiveCoin}
                       <ChevronDown size={16} strokeWidth={2.6} style={{ marginTop: -2 }} />
                     </button>
@@ -2097,16 +2107,30 @@ export default function PayPage() {
                 {txError}
               </div>
             )}
+            <CheckoutFunding
+              encoded={encoded || ""} chainId={chainId} payer={activeWalletAddress || ""}
+              coins={supportedCoins}
+              onSelect={coin => { setSelectedCoin(coin); setTxError(""); }}
+              coin={selectedCoin} amount={payAmount} balance={walletBalance} conversion={requiresSeraSwap}
+              disabled={registryLoading || !!registryError || rateLoading || unifiedLoading || !!amountError || !selectedCoinSupported ||
+                showRateChanged || !!seraAttemptRef.current?.submitPayload || !!(req.expiresAt && Date.now() >= req.expiresAt)}
+              retainPayer={setFundingPayer} onOpenChange={setFundingOpen}
+              onRefresh={() => {
+                setBalanceRefresh(value => value + 1);
+                if (hasOrderItems) setRateRefreshKey(value => value + 1);
+                else if (req.amount && selectedCoin) void fetchRate(req.receiveCoin, selectedCoin.symbol, req.amount, chainId);
+              }}
+            />
             <button
               onClick={handlePay}
               className="serapay-action-primary serapay-shine-button"
-              disabled={!selectedCoin || registryLoading || !!registryError || rateLoading || !paymentAmountReady || !!amountError || !selectedCoinSupported}
+              disabled={fundingOpen || !selectedCoin || registryLoading || !!registryError || rateLoading || !paymentAmountReady || !!amountError || !selectedCoinSupported}
               style={{
                 width: "100%", height: 54, borderRadius: 14, border: "none",
-                background: (selectedCoin && !rateLoading && paymentAmountReady && !amountError && selectedCoinSupported) ? "linear-gradient(135deg, #4ECE9A, #3AB882)" : "rgba(0,0,0,0.08)",
-                color: (selectedCoin && !rateLoading && paymentAmountReady && !amountError && selectedCoinSupported) ? "#fff" : "rgba(60,60,67,0.3)",
+                background: (!fundingOpen && selectedCoin && !rateLoading && paymentAmountReady && !amountError && selectedCoinSupported) ? "linear-gradient(135deg, #4ECE9A, #3AB882)" : "rgba(0,0,0,0.08)",
+                color: (!fundingOpen && selectedCoin && !rateLoading && paymentAmountReady && !amountError && selectedCoinSupported) ? "#fff" : "rgba(60,60,67,0.3)",
                 fontSize: 15, fontWeight: 700,
-                cursor: (selectedCoin && !rateLoading && paymentAmountReady && !amountError && selectedCoinSupported) ? "pointer" : "not-allowed",
+                cursor: (!fundingOpen && selectedCoin && !rateLoading && paymentAmountReady && !amountError && selectedCoinSupported) ? "pointer" : "not-allowed",
               }}
             >
               {rateLoading ? t.calculating : t.confirmAndPay}

@@ -1,10 +1,11 @@
 import { Suspense, lazy } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { Route, Switch, Redirect } from "wouter";
+import { Route, Switch, Redirect, useRoute } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
-import { PrivyProvider } from "@privy-io/react-auth";
+import { checkoutWalletChains } from "./lib/checkout-chains";
+import { PrivyProvider, SUPPORTED_CHAINS } from "@privy-io/react-auth";
 import { WagmiProvider, createConfig, http } from "wagmi";
 import { mainnet, sepolia } from "wagmi/chains";
 import { AuthProvider } from "./hooks/use-auth";
@@ -146,7 +147,11 @@ function Router() {
   );
 }
 
+const checkoutChains = checkoutWalletChains(SUPPORTED_CHAINS);
+
 function App() {
+  const [isCheckout] = useRoute("/pay/:encoded");
+  const [isWalletCheckout] = useRoute("/wallet/pay/:encoded");
   if (!privyConfig.appId) {
     return <PrivyConfigMissing />;
   }
@@ -157,6 +162,7 @@ function App() {
         appId={privyConfig.appId}
         clientId={privyConfig.clientId || undefined}
         config={{
+          ...((isCheckout || isWalletCheckout) && { supportedChains: checkoutChains }),
           loginMethods: ["wallet", "email", "google", "twitter", "telegram"],
           // Only override when we actually have our own project; an empty
           // string would be sent to the relay as a project id and rejected,

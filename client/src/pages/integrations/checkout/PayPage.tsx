@@ -1,3 +1,4 @@
+import { CheckoutFunding } from "@/components/CheckoutFunding";
 import { assertSeraSigner, selectSeraChain } from "@/lib/sera-signer";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useParams } from "wouter";
@@ -528,6 +529,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
     return null;
   }, [linkStatus]);
 
+  const [fundingOpen, setFundingOpen] = useState(false);
   const [phase, setPhase] = useState<Phase>("loading");
   const [req, setReq] = useState<PaymentRequest | null>(null);
   const [selectedCoin, setSelectedCoin] = useState<Stablecoin | null>(null);
@@ -1865,7 +1867,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
   const paymentAmountReady = Boolean(payAmount && Number.isFinite(parseDisplayAmount(payAmount)) && parseDisplayAmount(payAmount) > 0);
   const checkingConversion = Boolean(restoredSwap || (requiresSeraSwap && txId));
   const needsWalletAccess = holdings.status === "credential-required" && !seraAttemptRef.current?.submitPayload;
-  const canPay = ready && authenticated && !!getWalletProvider && !!activeWalletAddress && selectedCoin && !needsWalletAccess && !registryLoading && !registryError && !rateLoading && !rateError && !unifiedLoading &&
+  const canPay = !fundingOpen && ready && authenticated && !!getWalletProvider && !!activeWalletAddress && selectedCoin && !needsWalletAccess && !registryLoading && !registryError && !rateLoading && !rateError && !unifiedLoading &&
     paymentAmountReady && !amountError && !directAmountError && !directLimit && !insufficientDirectBalance && selectedCoinSupported;
   const showRateIssue = !registryError && !!rateError;
   const isPaymentTestnet = chainId === 11155111;
@@ -1972,10 +1974,10 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
                           if (e.key === "Enter") e.preventDefault();
                         }}
                         aria-label="Enter payment amount"
-                        disabled={!selectedCoin}
+                        disabled={fundingOpen || !selectedCoin}
                         style={{ fontSize: 36, fontWeight: 800, color: amountError ? "#FF3B30" : "#0A1F1A", border: "none", borderBottom: `2px solid ${amountError ? "#FF3B30" : "rgba(0,209,160,0.4)"}`, outline: "none", background: "transparent", width: 160, textAlign: "right", fontFamily: font, letterSpacing: "-0.5px" }}
                       />
-                      <button onClick={() => setShowCoinSheet(true)} disabled={!supportedCoins.length} aria-label="Select payment coin" style={{ background: "none", border: "none", padding: 0, cursor: supportedCoins.length ? "pointer" : "default", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <button onClick={() => setShowCoinSheet(true)} disabled={fundingOpen || !supportedCoins.length} aria-label="Select payment coin" style={{ background: "none", border: "none", padding: 0, cursor: supportedCoins.length ? "pointer" : "default", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
                         {selectedCoin?.symbol ?? "Choose token"}
                         <ChevronDown size={16} strokeWidth={2.6} style={{ marginTop: -2 }} />
                       </button>
@@ -1987,7 +1989,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
                   <>
                     <p style={{ display: "flex", alignItems: "baseline", justifyContent: "center", gap: 8, flexWrap: "wrap", fontSize: 32, fontWeight: 800, color: "#0A1F1A", margin: "0 0 4px", letterSpacing: "-0.5px" }}>
                       <span>{unifiedAmount}</span>
-                      <button onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <button disabled={fundingOpen} onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
                         {selectedCoin?.symbol ?? unifiedCoin}
                         <ChevronDown size={16} strokeWidth={2.6} style={{ marginTop: -2 }} />
                       </button>
@@ -2004,7 +2006,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
                   <>
                     <p style={{ display: "flex", alignItems: "baseline", justifyContent: "center", gap: 8, flexWrap: "wrap", fontSize: 32, fontWeight: 800, color: "#0A1F1A", margin: "0 0 4px", letterSpacing: "-0.5px" }}>
                       <span>{payAmount}</span>
-                      <button onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <button disabled={fundingOpen} onClick={() => setShowCoinSheet(true)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", color: "#00D1A0", fontSize: 32, fontWeight: 800, letterSpacing: "-0.5px", display: "inline-flex", alignItems: "center", gap: 4 }}>
                         {selectedCoin?.symbol ?? req.payCoin ?? req.receiveCoin}
                         <ChevronDown size={16} strokeWidth={2.6} style={{ marginTop: -2 }} />
                       </button>
@@ -2023,7 +2025,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
                 ) : req.amount ? (
                   <>
                     <p className="text-3xl font-bold text-[#0A1F1A]">{req.amount} {req.receiveCoin}</p>
-                    <button type="button" className="si-button mt-2" onClick={() => setShowCoinSheet(true)}>
+                    <button disabled={fundingOpen} type="button" className="si-button mt-2" onClick={() => setShowCoinSheet(true)}>
                       {fixedAboveDirectLimit && !selectedCoin ? "Choose a conversion token" : `Pay with ${selectedCoin?.symbol ?? req.payCoin ?? req.receiveCoin}`}
                     </button>
                   </>
@@ -2211,6 +2213,20 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
                 {txError}
               </div>
             )}
+            <CheckoutFunding
+              encoded={encoded || ""} demo chainId={chainId} payer={activeWalletAddress || ""}
+              coins={fixedAboveDirectLimit ? supportedCoins.filter(coin => coin.symbol !== req.receiveCoin) : supportedCoins}
+              onSelect={coin => { setSelectedCoin(coin); setTxError(""); }}
+              coin={selectedCoin} amount={payAmount} balance={walletBalance} conversion={requiresSeraSwap}
+              disabled={registryLoading || !!registryError || rateLoading || unifiedLoading || !!amountError || !selectedCoinSupported ||
+                !!rateError || !!directAmountError || directLimit || checkingConversion || checkingLink || needsWalletAccess || !getWalletProvider || linkStatus !== "open" || !!conversionReview || !!changedRate}
+              onOpenChange={setFundingOpen}
+              onRefresh={() => {
+                void holdings.refetch();
+                if (hasOrderItems) setRateRefreshKey(value => value + 1);
+                else if (req.amount && selectedCoin) void fetchRate(req.receiveCoin, selectedCoin.symbol, req.amount, chainId);
+              }}
+            />
             <button
               onClick={handlePay}
               className="serapay-action-primary serapay-shine-button"

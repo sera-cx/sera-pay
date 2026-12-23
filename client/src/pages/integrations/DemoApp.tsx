@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, type ReactNode } from "react";
-import { Route, Switch } from "wouter";
+import { checkoutWalletChains } from "@/lib/checkout-chains";
+import { Route, Switch, useRoute } from "wouter";
 import { PrivyProvider } from "@privy-io/react-auth";
 import { useQueryClient } from "@tanstack/react-query";
 import { mainnet, sepolia } from "wagmi/chains";
@@ -20,14 +21,18 @@ const Checkout = lazy(() => import("./checkout/CheckoutEntry"));
 const Receipt = lazy(() => import("./checkout/ReceiptPage"));
 const PayerHistory = lazy(() => import("./checkout/PayerHistoryPage"));
 
+const settlementChains = [mainnet, sepolia];
+const checkoutChains = checkoutWalletChains(settlementChains);
+
 function DemoWallet({ children, network }: { children: ReactNode; network: WidgetNetwork | null }) {
+  const [isCheckout] = useRoute("/pay/demo/:encoded");
   if (!privyConfig.appId) return children;
   return (
     <PrivyProvider
       appId={privyConfig.appId}
       clientId={privyConfig.clientId || undefined}
       config={{
-        supportedChains: [mainnet, sepolia],
+        supportedChains: isCheckout ? checkoutChains : settlementChains,
         defaultChain: network === "sepolia" ? sepolia : mainnet,
         loginMethods: ["wallet", ...seraAccountLoginMethods],
         ...(privyConfig.walletConnectCloudProjectId ? { walletConnectCloudProjectId: privyConfig.walletConnectCloudProjectId } : {}),

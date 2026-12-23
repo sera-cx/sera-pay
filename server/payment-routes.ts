@@ -2155,6 +2155,33 @@ paymentRouter.post("/payment/checkout/sign", requireApiKey as any, async (req: a
   }
 });
 
+/** Check signed merchant terms and expiry before funding, without starting a payment. */
+paymentRouter.post("/payment/checkout/verify", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const terms = bindCheckoutRequest(req.body?.checkoutPayload);
+    if (!terms) throw new CheckoutPayloadError("Missing checkout payload");
+    if (Number(terms.chainId) !== SERA_MAINNET_CHAIN_ID) {
+      throw new CheckoutPayloadError("Funding requires an Ethereum mainnet checkout");
+    }
+    if (terms.orderId || terms.paymentIntentId) {
+      const { merchant, toAddress } = await resolvePaymentMerchant(terms.receiverAddress);
+      const reference = await resolvePayableReferenceAmount({
+        merchant, receiverAddress: toAddress, receiveCoin: terms.receiveCoin, chainId: SERA_MAINNET_CHAIN_ID,
+        paymentIntentId: terms.paymentIntentId ?? null, orderId: terms.orderId ?? null,
+      });
+      if (reference && terms.amount) {
+        assertAmountMatchesReference(terms.amount, reference.amount, { exact: terms.receiveCoin === "USDC", label: reference.label });
+      }
+    }
+    res.json({ verified: true, status: "open" });
+  } catch (e) {
+    if (e instanceof CheckoutPayloadError || e instanceof PaymentBindingError) { res.status(e.status).json({ error: e.message }); return; }
+    logSeraOperationFailure("payment/checkout/verify", e);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 /** POST /api/payment/create — create a pending payment request */
 paymentRouter.post("/payment/create", async (req, res) => {
   try {

@@ -22,6 +22,27 @@ Start on Ethereum Sepolia. Each guide includes a copyable implementation prompt,
 - Optional Cloudflare R2 storage for merchant logos and menu item images.
 - Server-side integrations are kept behind API routes so secrets stay out of the browser bundle.
 
+## Spice Flow checkout funding
+
+On signed Ethereum mainnet links at `/pay/:encoded`, `/wallet/pay/:encoded` and
+`/pay/demo/:encoded`, choose USDC and connect the paying wallet. **Fund with
+Spice Flow** quotes the missing USDC on Ethereum. The wallet can use eligible
+USDC and non-stable assets across nine configured networks when a route
+is available. Sepolia keeps the original checkout.
+
+The payer reviews the source, maximum debit, fees and any gas purchase before
+funding. After delivery, SeraPay refreshes the balance and any conversion rate.
+The payer then confirms the merchant payment separately. Only SeraPay's
+payment flow handles stablecoin conversion, merchant credit and receipts.
+
+Use the existing wallet provider once per checkout. For a Spicenet-hosted
+installation, Spicenet manages the Privy app and approved origins. Set
+`VITE_PRIVY_APP_ID` at build time and use the same app for server verification
+(`PRIVY_APP_ID` defaults to `VITE_PRIVY_APP_ID`). Keep server credentials private.
+Keep the existing wallet identity for an established installation. The
+funding networks in `client/src/lib/checkout-chains.ts` are separate from
+Sera's settlement network selector.
+
 ## Project Structure
 
 ```txt
