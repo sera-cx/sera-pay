@@ -66,13 +66,17 @@ const SeraPayVsNowPaymentsPage        = SeoPages("SeraPayVsNowPaymentsPage");
 // https://docs.sera.cx — so those are the only two chains wagmi may report.
 // Mainnet is listed first: wagmi seeds its persisted store from chains[0], so
 // a fresh browser starts on Ethereum rather than a testnet.
-const wagmiConfig = createConfig({
-  chains: [mainnet, sepolia],
+const walletConfig = {
+  chains: [mainnet, sepolia] as const,
   transports: {
     [mainnet.id]:   http(import.meta.env.VITE_MAINNET_RPC_URL || "https://ethereum-rpc.publicnode.com"),
     [sepolia.id]:   http(import.meta.env.VITE_SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com"),
   },
-});
+};
+// Let Privy choose the linked payer. A reconnected extension must not replace
+// that wallet in the SDK inventory when a checkout opens.
+const wagmiConfig = createConfig(walletConfig);
+const checkoutConfig = createConfig({ ...walletConfig, storage: null, multiInjectedProviderDiscovery: false });
 
 function PrivyConfigMissing() {
   return (
@@ -188,7 +192,8 @@ function App() {
           },
         }}
       >
-        <WagmiProvider config={wagmiConfig}>
+        <WagmiProvider config={isCheckout || isWalletCheckout ? checkoutConfig : wagmiConfig}
+          reconnectOnMount={!isCheckout && !isWalletCheckout}>
           <ThemeProvider defaultTheme="light">
             <TooltipProvider>
               <AuthProvider>

@@ -29,16 +29,71 @@ export async function readCheckoutBalance(payer: Address) {
   });
 }
 
-export async function verifyFundingLink(encoded: string, demo: boolean) {
+export type QuoteRefresh = { txId: string; previousQuoteUuid: string };
+
+export type FundingTerms = Partial<QuoteRefresh> & {
+  payerAddress: Address;
+  payAmount: string;
+  receiveAmount?: string;
+};
+
+export async function verifyFundingLink(encoded: string, demo: boolean, terms?: FundingTerms) {
   const response = await fetch(demo ? "/api/integration-demo/payment/checkout/verify" : "/api/payment/checkout/verify", {
     method: "POST", headers: { "Content-Type": "application/json" }, credentials: "omit", cache: "no-store",
-    redirect: "error", signal: AbortSignal.timeout(12000), body: JSON.stringify({ checkoutPayload: encoded }),
+    redirect: "error", signal: AbortSignal.timeout(12000), body: JSON.stringify({ checkoutPayload: encoded, ...terms }),
   });
-  if (!response.ok) throw new Error("Could not verify this payment link. Check the link before funding.");
+  if (!response.ok) {
+    if (response.status === 410 || response.status === 409) throw new Error("This payment link is closed or has a payment in progress.");
+    if (response.status === 400) throw new Error("Sera could not verify this amount. Check the amount or request a new link.");
+    throw new Error("Could not verify this payment link. Check the link before funding.");
+  }
   const check = await response.json();
   if (check?.verified !== true || check.status !== "open") throw new Error("This payment link is no longer open.");
+  if (check.expiresAt != null && (!Number.isSafeInteger(check.expiresAt) || check.expiresAt <= Date.now())) {
+    throw new Error("This payment link or quote has expired. Refresh before funding.");
+  }
+  const maximum = terms && typeof check.maximumPayAmount === "string" && checkoutTarget(terms.payerAddress, check.maximumPayAmount);
+  const walletDeposit = typeof check.walletDepositRaw === "string" && /^\d{1,13}$/.test(check.walletDepositRaw)
+    ? BigInt(check.walletDepositRaw) : undefined;
+  if (terms && (typeof check.requiresApproval !== "boolean" || !maximum || walletDeposit == null || walletDeposit > maximum.units)) {
+    throw new Error("Sera could not verify the payment amount.");
+  }
+  return {
+    walletDeposit,
+    maximumPayAmount: check.maximumPayAmount as string | undefined,
+    requiresApproval: check.requiresApproval === true,
+    expiresAt: check.expiresAt as number | undefined,
+  };
 }
 
 export function amountLabel(units: bigint) {
   return formatUnits(units, ethereumUsdc.decimals);
+}
+
+// The merchant transfer is a separate Ethereum transaction. Before the USDC
+// arrives, the token contract can reject an estimate for insufficient tokens.
+// Budget 100k gas for the transfer or approval at the current mainnet gas price.
+export async function readCheckoutGas(payer: Address) {
+  const [balance, price] = await Promise.all([
+    ethereum.getBalance({ address: payer }), ethereum.getGasPrice(),
+  ]);
+  if (price <= 0n) throw new Error("Could not verify the Ethereum gas price.");
+  return { balance, needed: price * 100_000n };
+}
+
+export type CheckoutGas = Awaited<ReturnType<typeof readCheckoutGas>>;
+
+export function enoughCheckoutGas(
+  gas: CheckoutGas | undefined, payer: Address, nativeDebit: bigint,
+  reserve?: { chainId: number; recipient: Address; nativeAmount: bigint },
+  externalEthereumTransfer = false,
+) {
+  if (!gas) return true;
+  const additional = reserve?.chainId === 1 && reserve.recipient.toLowerCase() === payer.toLowerCase()
+    ? reserve.nativeAmount : 0n;
+  // An external Ethereum source first sends funds to the SDK wallet.
+  // Its gas must be available before any top-up can arrive.
+  const transferGas = externalEthereumTransfer ? gas.needed : 0n;
+  return gas.balance >= nativeDebit + transferGas &&
+    gas.balance + additional >= nativeDebit + transferGas + gas.needed;
 }

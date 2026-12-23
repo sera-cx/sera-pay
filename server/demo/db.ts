@@ -807,6 +807,28 @@ export async function getActiveSeraSwapTransactionByCheckoutAttemptKey(
   return result[0];
 }
 
+/** Direct widget attempts carry the issued QR id or the checkout URL, not a swap key. */
+export async function hasActiveDirectCheckout(merchantId: string, payer: string, qrId: string | null, encoded: string) {
+  const path = "/pay/demo/" + encoded;
+  const db = await getDb();
+  if (!db) {
+    for (const tx of memory.transactions.values()) {
+      if (tx.merchantId !== merchantId || tx.fromAddress?.toLowerCase() !== payer ||
+          tx.chainId !== 1 || tx.quoteUuid || tx.intentHash || !["pending", "confirming"].includes(tx.status)) continue;
+      if ((qrId && tx.qrRequestId === qrId) || tx.notes?.includes(path)) return true;
+    }
+    return false;
+  }
+  const rows = await db.select({ id: transactions.id }).from(transactions).where(and(
+    eq(transactions.merchantId, merchantId), eq(transactions.chainId, 1),
+    sql`lower(${transactions.fromAddress}) = ${payer}`,
+    isNull(transactions.quoteUuid), isNull(transactions.intentHash),
+    inArray(transactions.status, ["pending", "confirming"]),
+    or(qrId ? eq(transactions.qrRequestId, qrId) : undefined, sql`position(${path} in ${transactions.notes}) > 0`),
+  )).limit(1);
+  return rows.length > 0;
+}
+
 export function directBroadcastHash(notes: string | null | undefined): string | null {
   try {
     const hash = JSON.parse(notes || "null")?.directBroadcastHash;
@@ -2264,9 +2286,9 @@ function menuOrderSubmissionOwnerId(order: MenuOrder, transactionId: string): st
   return owners.length > 1 ? "conflict" : owners[0] ?? null;
 }
 
-function canClaimMenuOrderForSeraSubmission(
+export function canClaimMenuOrderForSeraSubmission(
   order: MenuOrder,
-  transaction: Transaction,
+  transaction: Pick<Transaction, "merchantId" | "id">,
   previousOwner: Transaction | undefined,
 ): boolean {
   if (order.merchantId !== transaction.merchantId) return false;
@@ -2283,9 +2305,9 @@ function canClaimMenuOrderForSeraSubmission(
     && previousOwnerId === null;
 }
 
-function canClaimPaymentIntentForSeraSubmission(
+export function canClaimPaymentIntentForSeraSubmission(
   intent: PaymentIntent,
-  transaction: Transaction,
+  transaction: Pick<Transaction, "merchantId" | "id">,
   previousOwner: Transaction | undefined,
   checkTime: Date,
 ): boolean {

@@ -1,18 +1,23 @@
 import React, { useRef, useState } from "react";
 import { assetPositionId, getChainName, SpiceFlowProvider, useAction, type Asset } from "@spicenet-io/spiceflow-ui";
-import { formatEther, formatUnits, type Address } from "viem";
-import { amountLabel, readCheckoutBalance } from "@/lib/checkout-funding";
+import { formatUnits, type Address } from "viem";
+import { amountLabel, enoughCheckoutGas, readCheckoutBalance, type CheckoutGas } from "@/lib/checkout-funding";
 import { fundingChains, rpcOverrides } from "@/lib/checkout-chains";
 import { eligibleFundingSource, fundPayer } from "@/lib/spice-sources";
 
+import { reviewFundingFees } from "@/lib/spice-fees";
+import SpiceFeeReview from "./SpiceFeeReview";
+
+type FundingSnapshot = { payer: Address; units: bigint; maximum: bigint; balance: bigint; gas?: CheckoutGas };
 type Props = {
-  order: { payer: Address; units: bigint; balance: bigint };
+  order: FundingSnapshot;
   disabled: boolean;
   changed: boolean;
   conversion: boolean;
-  verifyLink: () => Promise<void>;
+  verifyLink: () => Promise<FundingSnapshot>;
+  assertCurrent: () => void;
   onFunded: () => void;
-  onClose: () => void;
+  onClose: (submitted: boolean) => void;
 };
 
 export default function SpiceFunding(props: Props) {
@@ -23,22 +28,41 @@ export default function SpiceFunding(props: Props) {
   </SpiceFlowProvider>;
 }
 
-function FundingForm({ order, disabled, changed, conversion, verifyLink, onFunded, onClose }: Props) {
+const localFeeOrder: ("input" | "proceeds")[] = ["input", "proceeds"];
+
+function FundingForm({ order, disabled, changed, conversion, verifyLink, assertCurrent, onFunded, onClose }: Props) {
   const { payer, units, balance } = order;
   const shortfall = amountLabel(units - balance);
   const [source, setSource] = useState<Asset | null>(null);
   const [error, setError] = useState("");
   const submitting = useRef(false);
+  const submitted = useRef(false);
+  const gasMessage = "Keep enough ETH on Ethereum for the separate Sera payment. Add ETH or choose another balance.";
   const flow = useAction({
     source, amount: shortfall, amountDirection: "output", recipient: payer,
     actions: [fundPayer(payer)], gasTopUp: "automatic", sourceChains: fundingChains,
     balances: { embedded: true, external: true }, combineSourceBalances: false,
-    beforeSubmit: async ({ selectedAsset }) => {
-      if (disabled || changed || !selectedAsset || !eligibleFundingSource(selectedAsset.asset, payer)) {
+    // Exact output must not consume the USDC already allocated to this invoice.
+    // Remote routes use the SDK cross-chain fee plan, which has its own rules.
+    feeFunding: source?.chainId === 1 ? localFeeOrder : undefined,
+    beforeSubmit: async ({ selectedAsset, feeQuote }) => {
+      const asset = selectedAsset?.asset;
+      if (disabled || changed || !asset || !source || assetPositionId(source) !== assetPositionId(asset)) {
         throw new Error("The wallet or payment changed. Review funding again.");
       }
-      const [, latest] = await Promise.all([verifyLink(), readCheckoutBalance(payer)]);
-      if (latest !== balance) throw new Error("Your balance changed. Close and reopen funding for the latest amount.");
+      const feeError = reviewFundingFees(feeQuote, asset, payer, flow.assets.embeddedWalletAddress);
+      if (feeError || !feeQuote) throw new Error(feeError || "Review the updated fees.");
+      const latest = await verifyLink();
+      assertCurrent();
+      if (latest.payer !== payer || latest.units !== units || latest.maximum > order.maximum) throw new Error("Sera’s quote changed. Close and review the new total.");
+      if (latest.balance !== balance) throw new Error("Your balance changed. Close and reopen funding for the latest amount.");
+      const debit = asset.chainId === 1 && asset.isNative ? feeQuote.sourceSpendCap ?? 0n : 0n;
+      if (!enoughCheckoutGas(latest.gas, payer, debit, feeQuote.externalGasReserve,
+          asset.chainId === 1 && asset.location === "external")) throw new Error(gasMessage);
+    },
+    onSubmit: () => {
+      assertCurrent();
+      submitted.current = true;
     },
     onSuccess: async () => {
       // An SDK callback is not a merchant receipt. Only return to checkout after the payer is funded.
@@ -50,15 +74,23 @@ function FundingForm({ order, disabled, changed, conversion, verifyLink, onFunde
   const options = assets.selectable.filter(asset => eligibleFundingSource(asset, payer));
   const position = source && assetPositionId(source);
   const selected = options.find(asset => assetPositionId(asset) === position);
-  const signing = status.isExecuting || status.finalizing || status.paymentResult?.status === "processing";
+  // A confirmed transaction remains "processing" until the host refresh succeeds.
+  // A failed refresh is safe to dismiss and retry without another submission.
+  const signing = status.isExecuting || status.finalizing ||
+    (!status.finalizationError && !status.recoveryError && status.paymentResult?.status === "processing");
   const busy = signing || status.pending || status.recoveryChecking || status.submissionStatus === "unknown";
   const locked = busy || !!status.finalizationError || !!status.recoveryError;
   const preview = fees.preview;
   const reserve = fees.externalGasReserve;
-  const gasSource = reserve?.fundingSource;
   const cap = fees.sourceSpendCap;
-  const canFund = !!selected && cap != null && !!preview && flow.canExecute && !locked && !disabled && !changed;
-  const message = error || status.finalizationError || status.recoveryError || status.error ||
+  const feeError = selected && preview && cap != null
+    ? reviewFundingFees(fees, selected, payer, assets.embeddedWalletAddress) : null;
+  const nativeDebit = selected?.chainId === 1 && selected.isNative ? cap ?? 0n : 0n;
+  const gasError = selected && preview && !enoughCheckoutGas(order.gas, payer, nativeDebit, reserve,
+    selected.chainId === 1 && selected.location === "external") ? gasMessage : null;
+  const canFund = !!selected && cap != null && !!preview && !feeError && !gasError && flow.canExecute &&
+    !locked && !disabled && !changed;
+  const message = error || status.finalizationError || status.recoveryError || status.error || feeError || gasError ||
     (changed ? "The payment amount changed. Close and review the new amount." : "") ||
     (source && !selected && !assets.loading ? "This balance is no longer available." : "") ||
     quote.quoteError || fees.error || (assets.error && !selected ? assets.error : null) ||
@@ -76,11 +108,12 @@ function FundingForm({ order, disabled, changed, conversion, verifyLink, onFunde
   return <section aria-label="Spice Flow" className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
     <div className="mb-3 flex items-center justify-between gap-2">
       <h3 className="font-bold">Fund with Spice Flow</h3>
-      <button type="button" disabled={signing || (busy && !status.recoveryError)} onClick={onClose} className="text-xs font-semibold underline disabled:opacity-50">Close</button>
+      <button type="button" disabled={signing || (submitted.current && busy && !status.recoveryError && !status.finalizationError)} onClick={() => onClose(submitted.current)} className="text-xs font-semibold underline disabled:opacity-50">Close</button>
     </div>
     <div className="text-xs">To your wallet on Ethereum</div>
     <strong className="text-xl">{shortfall} USDC</strong>
     <div className="mb-3 break-all font-mono text-xs">{payer}</div>
+    {conversion && <p className="mb-2 text-xs">Sera’s maximum is {amountLabel(order.maximum)} USDC, including conversion costs. This wallet contributes {amountLabel(units)} USDC.</p>}
     <label className="block font-semibold">Pay from
       <select className="mt-1 block w-full min-w-0 rounded-xl border border-emerald-200 bg-white p-3 text-sm"
         value={selected ? position! : ""} disabled={locked || !options.length} onChange={event => {
@@ -93,20 +126,7 @@ function FundingForm({ order, disabled, changed, conversion, verifyLink, onFunde
         </option>)}
       </select>
     </label>
-    {selected && preview && cap != null && <dl className="my-3 space-y-1 text-xs">
-      <div className="flex justify-between gap-2"><dt>Maximum debit</dt><dd>{formatUnits(cap, selected.decimals)} {selected.symbol}</dd></div>
-      <div className="flex justify-between gap-2"><dt>Network and routing fees</dt>
-        <dd>{formatUnits(preview.gasFee + preview.spicenetFee + (preview.bridgeFee ?? 0n), preview.decimals)} {preview.symbol}</dd></div>
-      {fees.source && fees.source.gasFee + fees.source.spicenetFee > 0n && <div className="flex justify-between gap-2">
-        <dt>{getChainName(fees.source.chainId)} source fees</dt>
-        <dd>{formatUnits(fees.source.gasFee + fees.source.spicenetFee, fees.source.decimals)} {fees.source.symbol}</dd>
-      </div>}
-      {gasSource && gasSource.amount > 0n && <div className="break-all">
-        <dt>Gas purchase from {getChainName(gasSource.asset.chainId)} · {gasSource.asset.owner || assets.embeddedWalletAddress}</dt>
-        <dd>{formatUnits(gasSource.amount, gasSource.asset.decimals)} {gasSource.asset.symbol}</dd>
-      </div>}
-      {reserve && reserve.nativeAmount > 0n && <div className="flex justify-between gap-2"><dt>ETH for gas</dt><dd>{formatEther(reserve.nativeAmount)} ETH</dd></div>}
-    </dl>}
+    {selected && !feeError && <SpiceFeeReview fees={fees} source={selected} embedded={assets.embeddedWalletAddress} />}
     <p className="my-2 text-xs">You’ll confirm the SeraPay payment separately. {conversion ? "The exchange rate may change. " : ""}Your wallet may also need gas.</p>
     {message && <p role="alert" className="my-2 break-words text-xs text-red-700">{message}</p>}
     {fees.externalGasUnavailable && <p className="mb-2 text-xs">Gas top-up unavailable. Keep ETH on Ethereum to pay.</p>}

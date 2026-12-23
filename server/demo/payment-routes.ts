@@ -36,6 +36,9 @@ import {
   createDirectTransactionWithReservation,
   getTransactionById,
   getActiveSeraSwapTransactionByCheckoutAttemptKey,
+  hasActiveDirectCheckout,
+  canClaimMenuOrderForSeraSubmission,
+  canClaimPaymentIntentForSeraSubmission,
   claimDirectTransactionCancellation,
   updateSeraSwapLifecycle,
   refreshSeraSwapQuote,
@@ -516,7 +519,7 @@ async function resolvePaymentMerchant(
     if (issuingMerchantId && intent.merchantId !== issuingMerchantId) throw new CheckoutPayloadError("Payment request owner mismatch.");
     const merchant = await getMerchantById(intent.merchantId);
     if (!merchant) throw new Error("Invoice merchant not found");
-    return { merchant, toAddress: normalizedMerchantAddress, qrRequestId };
+    return { merchant, toAddress: normalizedMerchantAddress, qrRequestId, intent };
   }
   if (issuingMerchantId) {
     const merchant = await getMerchantById(issuingMerchantId);
@@ -1272,6 +1275,7 @@ async function resolvePayableReferenceAmount({
   chainId,
   paymentIntentId,
   orderId,
+  checkReservation = false,
 }: {
   merchant: Merchant;
   receiveCoin: string;
@@ -1279,6 +1283,7 @@ async function resolvePayableReferenceAmount({
   chainId: number;
   paymentIntentId: string | null;
   orderId: string | null;
+  checkReservation?: boolean;
 }): Promise<{ amount: string; label: string } | null> {
   if (!paymentIntentId && !orderId) return null;
   const references: Array<{ amount: string; label: string }> = [];
@@ -1307,6 +1312,21 @@ async function resolvePayableReferenceAmount({
   }
   if (paymentIntentId && orderId && menuOrder?.paymentIntentId !== paymentIntentId) {
     throw new PaymentBindingError("Payment intent is not linked to this menu order", 409);
+  }
+  if (checkReservation) {
+    // Use the reservation rules for a new attempt, without making a claim.
+    const candidate = { id: uuidv4(), merchantId: merchant.id };
+    if (paymentIntent && (paymentIntent.status === "failed" ||
+        !canClaimPaymentIntentForSeraSubmission(paymentIntent, candidate, undefined, new Date()))) {
+      throw new PaymentBindingError("This payment intent is unavailable", 409);
+    }
+    if (menuOrder) {
+      const owner = menuOrder.paymentId || menuOrder.transactionId;
+      const previous = owner && menuOrder.status === "failed" ? await getTransactionById(owner) : undefined;
+      if (!canClaimMenuOrderForSeraSubmission(menuOrder, candidate, previous)) {
+        throw new PaymentBindingError("This menu order is unavailable", 409);
+      }
+    }
   }
   // When both are named, the larger amount is the one that has to be covered.
   return references.sort((a, b) => Number(b.amount) - Number(a.amount))[0] ?? null;
@@ -1415,6 +1435,84 @@ export async function singleUseCheckoutStatus(intent: NonNullable<Awaited<Return
   return "paid";
 }
 
+const demoFundingInput = z.object({
+  checkoutPayload: z.string().trim().min(1),
+  payerAddress: z.string().regex(/^0x[0-9a-f]{40}$/i).transform(value => value.toLowerCase()),
+  payAmount: amountStringSchema,
+  receiveAmount: amountStringSchema.optional(),
+});
+
+async function checkDemoFunding(body: unknown) {
+  const input = demoFundingInput.safeParse(body);
+  if (!input.success || /^0x0{40}$/.test(input.data.payerAddress)) throw new CheckoutPayloadError("Invalid funding terms.");
+  const { checkoutPayload, payerAddress, payAmount, receiveAmount } = input.data;
+  const { checkoutRequest: terms, qr } = await bindCheckoutRequest(checkoutPayload);
+  const chainId = SERA_MAINNET_CHAIN_ID;
+  if (!terms || paymentChainId(terms.chainId ?? chainId) !== chainId) {
+    throw new CheckoutPayloadError("Funding requires a signed Ethereum checkout.");
+  }
+  const direct = terms.receiveCoin === "USDC";
+  const requested = terms.amount ?? receiveAmount;
+  if ((terms.amount && receiveAmount && !sameMicroAmount(terms.amount, receiveAmount)) ||
+      (direct && (exceedsDirectCheckoutLimit(payAmount) || (requested && !sameMicroAmount(requested, payAmount)))) ||
+      (!terms.amount && !terms.orderId && !terms.orderItems?.length && receiveAmount) ||
+      (!direct && (terms.orderId || terms.orderItems?.length) && !requested)) {
+    throw new CheckoutPayloadError("Amount does not match checkout.");
+  }
+  const intentId = terms.paymentIntentId ?? null;
+  const resolved = await resolvePaymentMerchant(terms.receiverAddress, intentId, checkoutPayload, terms, chainId, qr);
+  const { merchant, toAddress, qrRequestId } = resolved;
+  if (toAddress !== terms.receiverAddress.toLowerCase()) throw new CheckoutPayloadError("Payment recipient changed.", 409);
+  const reference = await resolvePayableReferenceAmount({
+    merchant, receiverAddress: toAddress, receiveCoin: terms.receiveCoin, chainId,
+    paymentIntentId: intentId, orderId: terms.orderId ?? null, checkReservation: true,
+  });
+  if (reference) {
+    assertAmountMatchesReference(direct ? payAmount : requested, reference.amount, { exact: direct, label: reference.label });
+  }
+  if (await getActiveSeraSwapTransactionByCheckoutAttemptKey(deriveSeraCheckoutAttemptKey(checkoutPayload, payerAddress)) ||
+      await hasActiveDirectCheckout(merchant.id, payerAddress, qrRequestId, checkoutPayload)) {
+    throw new CheckoutPayloadError("A payment is already pending.", 409);
+  }
+
+  const expiry = resolved.intent?.expiresAt;
+  let expiresAt = Math.min(terms.expiresAt ?? Infinity, expiry ? new Date(expiry).getTime() : Infinity);
+  if (!direct) checkoutIntentDeadline(expiresAt, Math.floor(Date.now() / 1000));
+  const [payer, recipient, tokens] = await Promise.all([
+    screenWalletAddress(payerAddress, "payer_wallet"),
+    screenWalletAddress(toAddress, "recipient_wallet", merchant.id),
+    resolveAcceptCheckoutTokens(chainId, terms.receiveCoin, "USDC"),
+  ]);
+  if (payer.blocked || recipient.blocked) throw new CheckoutPayloadError("Wallet unavailable.", 403);
+  if (tokens.pay.address.toLowerCase() !== "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48" || tokens.pay.decimals !== 6) {
+    throw new CheckoutPayloadError("USDC unavailable.", 503);
+  }
+  if ("receiveToken" in terms) {
+    assertCheckoutTokenIdentity(terms.receiveToken, tokens.receive);
+    if (terms.payCoin === "USDC") assertCheckoutTokenIdentity(terms.payToken, tokens.pay);
+  }
+  let maximumPayAmount = payAmount;
+  let walletDepositRaw = toRawTokenAmount(payAmount, 6);
+  let requiresApproval = false;
+  if (!direct) {
+    const { result } = await quotePaymentPreview({
+      baseUrl: getSeraApiBaseUrlForChain(chainId), chainId, fromToken: tokens.pay, toToken: tokens.receive,
+      receiver: toAddress, merchantId: merchant.id, owner: payerAddress as `0x${string}`, expiresAt,
+      // A fixed checkout already displays a maximum including gas. Quote the
+      // intended output from scratch rather than adding its costs twice.
+      ...(requested ? { targetOutputRaw: toRawTokenAmount(requested, tokens.receive.decimals) }
+        : { requestedInputRaw: toRawTokenAmount(payAmount, tokens.pay.decimals) }),
+    });
+    maximumPayAmount = invoiceQuoteAmount(result.quote.routeParams.maxInputAmount, tokens.pay.decimals, true);
+    walletDepositRaw = result.quote.routeParams.initialDepositAmount;
+    requiresApproval = result.quote.permit?.authorizationKind === "approval";
+    expiresAt = Math.min(expiresAt, result.quote.expiresAt * 1000);
+    checkoutIntentDeadline(expiresAt, Math.floor(Date.now() / 1000));
+  }
+  if (Date.now() >= expiresAt) throw new CheckoutPayloadError("Checkout expired.", 410);
+  return { verified: true, status: "open", maximumPayAmount, walletDepositRaw, requiresApproval, ...(Number.isFinite(expiresAt) ? { expiresAt } : {}) };
+}
+
 // Public, read-only verification before the checkout displays merchant-supplied terms.
 paymentRouter.post("/payment/checkout/verify", async (req, res) => {
   res.set("Cache-Control", "no-store");
@@ -1423,6 +1521,10 @@ paymentRouter.post("/payment/checkout/verify", async (req, res) => {
     return;
   }
   try {
+    if (req.body?.payerAddress !== undefined || req.body?.payAmount !== undefined || req.body?.receiveAmount !== undefined) {
+      res.json(await checkDemoFunding(req.body));
+      return;
+    }
     const request = readSignedCheckoutTerms(req.body?.checkoutPayload);
     if (request.singleUse === true && !request.paymentIntentId && !request.orderId) {
       res.json({ verified: true, status: "replace-legacy" });
@@ -1440,7 +1542,7 @@ paymentRouter.post("/payment/checkout/verify", async (req, res) => {
     }
     res.json({ verified: true, status });
   } catch (error) {
-    if (error instanceof CheckoutPayloadError) {
+    if (error instanceof CheckoutPayloadError || error instanceof PaymentBindingError) {
       res.status(error.status).json({ error: "This payment link could not be verified." });
       return;
     }
@@ -1656,13 +1758,17 @@ paymentRouter.post("/payment/create", async (req, res) => {
 async function quotePaymentPreview(input: {
   baseUrl: string; chainId: number; fromToken: SeraToken; toToken: SeraToken; receiver: string;
   requestedInputRaw?: string; targetOutputRaw?: string; merchantId?: string;
+  owner?: `0x${string}`; expiresAt?: number;
 }) {
   const { baseUrl, chainId, fromToken, toToken, receiver, targetOutputRaw, merchantId } = input;
   const [rawConfig, seraNowSec] = await Promise.all([
     callSeraApi<unknown>({ baseUrl, path: "/config", authMode: "none", merchantId }),
     getSeraServerTimestamp(baseUrl, merchantId),
   ]);
-  const owner = getSeraPreflightProbeAddress();
+  const owner = input.owner ?? getSeraPreflightProbeAddress();
+  const startedAt = Date.now();
+  const expiration = Math.min(seraNowSec + 300, checkoutIntentDeadline(input.expiresAt,
+    Math.max(seraNowSec, Math.floor(startedAt / 1000))));
   if (owner === receiver.toLowerCase()) {
     throw new SeraQuoteValidationError("invalid_config", "The preview owner and recipient must differ.");
   }
@@ -1672,7 +1778,7 @@ async function quotePaymentPreview(input: {
       initialRequest: { from_token: fromToken.address.toLowerCase() as `0x${string}`,
         to_token: toToken.address.toLowerCase() as `0x${string}`, from_amount: amount,
         owner_address: owner, recipient: receiver.toLowerCase() as `0x${string}`,
-        expiration: seraNowSec + 300, gas_mode: mode },
+        expiration, gas_mode: mode },
       targetOutputRaw: target,
       minimumInputRaw: minimum.toString(), minimumInputSymbol: fromToken.symbol,
       config: rawConfig, expectedChainId: chainId, serverTime: seraNowSec, policy: getSeraFixedOutputPolicy(),
@@ -1696,6 +1802,11 @@ async function quotePaymentPreview(input: {
   }
   if (!requested) throw new SeraQuoteValidationError("invalid_request", "Enter an amount to estimate.");
   const result = await solve(requested, targetOutputRaw, targetOutputRaw ? "pay_more" : "receive_less");
+  if (input.owner) {
+    const now = Date.now();
+    checkoutIntentDeadline(Math.min(input.expiresAt ?? Infinity, result.quote.expiresAt * 1000),
+      Math.max(Math.floor(now / 1000), seraNowSec + Math.floor((now - startedAt) / 1000)));
+  }
   return { result, seraNowSec };
 }
 

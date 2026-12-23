@@ -4,7 +4,7 @@ import { checkoutWalletChains, fundingChains, rpcOverrides } from "../client/src
 import type { Asset } from "@spicenet-io/spiceflow-ui";
 import { decodeFunctionData, erc20Abi, getAddress, zeroAddress } from "viem";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { amountLabel, checkoutTarget, isCheckoutUsdc, verifyFundingLink } from "../client/src/lib/checkout-funding";
+import { amountLabel, checkoutTarget, enoughCheckoutGas, isCheckoutUsdc, verifyFundingLink } from "../client/src/lib/checkout-funding";
 import { eligibleFundingSource, fundPayer } from "../client/src/lib/spice-sources";
 
 const payer = "0x1234567890abcdef1234567890abcdef12345678";
@@ -105,6 +105,18 @@ describe("Ethereum USDC checkout funding", () => {
   });
 });
 
+it("reserves gas for the merchant separately from an external Ethereum funding transfer", () => {
+  const gas = { balance: 20n, needed: 10n };
+  const reserve = { chainId: 1, recipient: payer, nativeAmount: 5n } as const;
+  expect(enoughCheckoutGas(gas, payer, 10n)).toBe(true);
+  expect(enoughCheckoutGas(gas, payer, 11n)).toBe(false);
+  expect(enoughCheckoutGas(gas, payer, 5n, undefined, true)).toBe(false);
+  expect(enoughCheckoutGas(gas, payer, 5n, reserve, true)).toBe(true);
+  expect(enoughCheckoutGas(gas, payer, 5n, { ...reserve, recipient: other }, true)).toBe(false);
+  expect(enoughCheckoutGas(gas, payer, 5n, { ...reserve, chainId: 8453 }, true)).toBe(false);
+  expect(enoughCheckoutGas(gas, payer, 11n, { ...reserve, nativeAmount: 30n }, true)).toBe(false);
+});
+
 describe("checkout link verification before funding", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -120,6 +132,21 @@ describe("checkout link verification before funding", () => {
       method: "POST", cache: "no-store", credentials: "omit", redirect: "error",
       body: JSON.stringify({ checkoutPayload: "signed.link" }),
     }));
+  });
+
+  it.each([true, false])("requires a valid payer maximum and approval flag for demo=%s", async demo => {
+    const post = vi.fn();
+    vi.stubGlobal("fetch", post);
+    const terms = { payerAddress: payer, payAmount: "2.5", txId: "tx", previousQuoteUuid: "quote" } as const;
+    const result = { verified: true, status: "open", maximumPayAmount: "2.52", walletDepositRaw: "1520000", requiresApproval: false };
+    post.mockResolvedValueOnce(Response.json(result));
+    await expect(verifyFundingLink("signed.link", demo, terms)).resolves.toMatchObject({ maximumPayAmount: "2.52", walletDeposit: 1_520_000n });
+    expect(JSON.parse(post.mock.calls[0][1].body)).toEqual({ checkoutPayload: "signed.link", ...terms });
+    for (const change of [{ walletDepositRaw: "2520001" }, { walletDepositRaw: "-1" }, { walletDepositRaw: undefined },
+      { expiresAt: Date.now() - 1 }, { requiresApproval: undefined }, { maximumPayAmount: "1e6" }]) {
+      post.mockResolvedValueOnce(Response.json({ ...result, ...change }));
+      await expect(verifyFundingLink("signed.link", demo, terms)).rejects.toThrow();
+    }
   });
 
   it("requires an explicit verified open result from a successful HTTP request", async () => {

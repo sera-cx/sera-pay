@@ -11,7 +11,8 @@ type WidgetSession = {
   ready: boolean;
   authenticated: boolean;
   walletAddress: string | null;
-  walletChoices?: { address: string; label: string; select: () => void }[];
+  supportsRawSigning?: boolean;
+  walletChoices?: { address: string; label: string; select: () => void; supportsRawSigning?: boolean }[];
   login?: (methods?: SeraLoginMethod[]) => void;
   logout?: () => void;
   getAccessToken?: () => Promise<string | null>;
@@ -49,9 +50,14 @@ export function WidgetSessionProvider({ children }: { children: ReactNode }) {
   });
   const signedIn = ready && authenticated && !signingOut;
   const { selected, choices } = getOwnedWalletSelection(signedIn ? user : null, wallets, activePrivyWallet?.address);
+  // Privy's embedded Ethereum provider implements eth_signTransaction. An
+  // ordinary EIP-1193 connection alone does not establish that capability.
+  const supportsRawSigning = (wallet?: typeof wallets[number]) =>
+    wallet?.walletClientType === "privy" && wallet.connectorType === "embedded";
   const walletChoices = choices.flatMap(({ connected, address, kind }) =>
     connected ? [{
       address,
+      supportsRawSigning: supportsRawSigning(connected),
       label: kind === "privy" ? "Embedded wallet" : "External wallet",
       select: () => setActiveWallet(connected),
     }] : [],
@@ -91,6 +97,7 @@ export function WidgetSessionProvider({ children }: { children: ReactNode }) {
         ready: ready && !signingOut,
         authenticated: signedIn,
         walletAddress,
+        supportsRawSigning: supportsRawSigning(connected),
         walletChoices,
         login,
         logout,

@@ -1,6 +1,6 @@
 import { CheckoutFunding } from "@/components/CheckoutFunding";
 import { assertSeraSigner, selectSeraChain } from "@/lib/sera-signer";
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { useParams } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
 import { directCheckoutLimitMessage, exceedsDirectCheckoutLimit } from "@shared/demo/gateway";
@@ -19,6 +19,7 @@ import { type Stablecoin } from "./stablecoins";
 import { verifyCheckoutLink, decodeCheckoutPayload, swapWalletDeposit, getCrossCurrencyReceiveLabel, isQuoteStaleError, LIVE_PAYMENT_CHAIN_ID, parseAmountToRaw, PaymentApiError, paymentFailureMessage, readPaymentApiJson, seraRateErrorMessage, TEST_PAYMENT_CHAIN_ID, type PaymentRequest } from "./payment";
 import { buildClientAppUrl } from "@/lib/app-url";
 import { getCurrencyRate, getPaymentEstimate, loadSeraCurrencies, type SeraCurrency } from "./currencyCalculator";
+import { verifyDemoFunding } from "./funding";
 import { formatDecimalAmount, limitDecimalPlaces, normalizeDecimalAmountText } from "@/lib/decimalInput";
 import { SeraPayHeader } from "@/components/SeraPayHeader";
 import { StablecoinLogo } from "../StablecoinLogo";
@@ -148,6 +149,7 @@ async function totalOrderItemsInCoin(
   fallbackCoin: string,
   target: Stablecoin,
   chainId: number,
+  signal?: AbortSignal,
 ) {
   let total = 0;
   const convertedCoins = new Set<string>();
@@ -163,7 +165,7 @@ async function totalOrderItemsInCoin(
     const pair = `${sourceCoin}:${target.symbol}`;
     let rate = rateCache.get(pair);
     if (!rate) {
-      rate = (await getCurrencyRate(sourceCoin, target.symbol, chainId)).rate;
+      rate = (await getCurrencyRate(sourceCoin, target.symbol, chainId, signal)).rate;
       rateCache.set(pair, rate);
     }
     total += lineTotal * rate;
@@ -529,7 +531,18 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
     return null;
   }, [linkStatus]);
 
-  const [fundingOpen, setFundingOpen] = useState(false);
+  // Creating a Privy wallet briefly clears walletsReady. Keep the same SDK
+  // form mounted during that transition, but never authorize another payer.
+  const [fundingPayer, setFundingPayer] = useState<string | null>(null);
+  const fundingOpen = !!fundingPayer;
+  const livePayer = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    livePayer.current = ready && authenticated && getWalletProvider ? activeWalletAddress : null;
+    return () => { livePayer.current = null; };
+  }, [ready, authenticated, activeWalletAddress, getWalletProvider]);
+  const onFundingChange = useCallback((open: boolean) => {
+    setFundingPayer(open ? livePayer.current : null);
+  }, []);
   const [phase, setPhase] = useState<Phase>("loading");
   const [req, setReq] = useState<PaymentRequest | null>(null);
   const [selectedCoin, setSelectedCoin] = useState<Stablecoin | null>(null);
@@ -726,6 +739,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
   }
 
   useEffect(() => {
+    if (fundingOpen) return;
     if (!encoded) { setPhase("invalid"); return; }
     try {
       const checkout = decodeCheckoutPayload(encoded);
@@ -775,7 +789,7 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
       setPhase((ready && isConnected) ? "select-coin" : "connect");
       return () => profile.abort();
     } catch { setPhase("invalid"); }
-  }, [encoded, ready, isConnected, activeWalletAddress, linkEnd]);
+  }, [encoded, ready, isConnected, activeWalletAddress, linkEnd, fundingOpen]);
 
   useEffect(() => {
     if (!req?.expiresAt || (phase !== "connect" && phase !== "select-coin" && !conversionReview) ||
@@ -785,13 +799,14 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
     const check = () => {
       const remaining = expiresAt - Date.now();
       if (remaining <= 0) {
+        if (fundingOpen) { setExpiredOnSubmission(true); return; }
         if (conversionReview) reviewSession.current?.abort();
         setPhase("link-closed");
       } else timer = setTimeout(check, Math.min(remaining, 2_147_483_647));
     };
     check();
     return () => clearTimeout(timer);
-  }, [req, phase, encoded, conversionReview]);
+  }, [req, phase, encoded, conversionReview, fundingOpen]);
 
   useEffect(() => {
     if (!req || linkClosed) return;
@@ -1867,6 +1882,11 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
   const paymentAmountReady = Boolean(payAmount && Number.isFinite(parseDisplayAmount(payAmount)) && parseDisplayAmount(payAmount) > 0);
   const checkingConversion = Boolean(restoredSwap || (requiresSeraSwap && txId));
   const needsWalletAccess = holdings.status === "credential-required" && !seraAttemptRef.current?.submitPayload;
+  const demoPayer = fundingPayer || activeWalletAddress;
+  const fundingReceiveAmount = isOpenAmount ? undefined : receiveAmount || req?.amount;
+  const rawWallet = session.walletChoices?.find(wallet => wallet.supportsRawSigning);
+  const needsRawWallet = chainId === LIVE_PAYMENT_CHAIN_ID && req?.receiveCoin === "USDC" &&
+    !session.supportsRawSigning && !fixedAboveDirectLimit && !fundingOpen;
   const canPay = !fundingOpen && ready && authenticated && !!getWalletProvider && !!activeWalletAddress && selectedCoin && !needsWalletAccess && !registryLoading && !registryError && !rateLoading && !rateError && !unifiedLoading &&
     paymentAmountReady && !amountError && !directAmountError && !directLimit && !insufficientDirectBalance && selectedCoinSupported;
   const showRateIssue = !registryError && !!rateError;
@@ -2213,20 +2233,53 @@ export default function PayPage({ linkStatus: verifiedLinkStatus = "open", check
                 {txError}
               </div>
             )}
-            <CheckoutFunding
-              encoded={encoded || ""} demo chainId={chainId} payer={activeWalletAddress || ""}
+            {needsRawWallet && selectedCoin?.symbol === "USDC" && (walletBalance == null || insufficientDirectBalance) && (
+              <div className="mb-3 text-sm text-gray-600">
+                Spice Flow requires a wallet with verified raw signing support for this direct transfer.
+                {rawWallet && <button type="button" onClick={rawWallet.select} className="block break-all text-left font-semibold underline">
+                  Use embedded wallet {rawWallet.address}
+                </button>}
+              </div>
+            )}
+            {fundingOpen && linkStatus !== "open" && <p role="status" className="mb-3 text-sm">
+              This payment link is closed. You can still check funding already in progress.
+            </p>}
+            {fundingOpen && demoPayer !== activeWalletAddress && <p role="status" className="mb-3 text-sm">
+              Reconnect the wallet shown below to continue funding.
+            </p>}
+            {!needsRawWallet && <CheckoutFunding
+              encoded={encoded || ""} demo chainId={chainId} payer={demoPayer || ""}
+              supportsRawSigning={session.supportsRawSigning}
               coins={fixedAboveDirectLimit ? supportedCoins.filter(coin => coin.symbol !== req.receiveCoin) : supportedCoins}
               onSelect={coin => { setSelectedCoin(coin); setTxError(""); }}
-              coin={selectedCoin} amount={payAmount} balance={walletBalance} conversion={requiresSeraSwap}
+              coin={selectedCoin} amount={payAmount} receiveAmount={fundingReceiveAmount}
+              balance={walletBalance} conversion={requiresSeraSwap}
+              verifyAccess={async () => {
+                if (!demoPayer || !selectedCoin || !payAmount || !receiveToken || linkEnd(req) ||
+                    holdings.owner !== demoPayer || holdings.network !== "live") {
+                  throw new Error("Sera could not verify the payment. Reopen checkout.");
+                }
+                return verifyDemoFunding({
+                  payer: demoPayer, currentPayer: () => livePayer.current,
+                  refetch: holdings.refetch, supportsRawSigning: !!session.supportsRawSigning,
+                  expiresAt: req.expiresAt, payCoin: selectedCoin, payAmount: normalizeDecimalAmountText(payAmount),
+                  receiveCoin: req.receiveCoin,
+                  receiveAmount: fundingReceiveAmount,
+                  refreshMenu: req.orderItems?.length ? async signal =>
+                    (await totalOrderItemsInCoin(req.orderItems!, req.receiveCoin, receiveToken, chainId, signal)).amount : undefined,
+                });
+              }}
               disabled={registryLoading || !!registryError || rateLoading || unifiedLoading || !!amountError || !selectedCoinSupported ||
+                !ready || !authenticated || activeWalletAddress !== demoPayer || holdings.hasWalletAccess !== true ||
                 !!rateError || !!directAmountError || directLimit || checkingConversion || checkingLink || needsWalletAccess || !getWalletProvider || linkStatus !== "open" || !!conversionReview || !!changedRate}
-              onOpenChange={setFundingOpen}
+              onOpenChange={onFundingChange}
               onRefresh={() => {
+                if (linkEnd(req)) return;
                 void holdings.refetch();
                 if (hasOrderItems) setRateRefreshKey(value => value + 1);
                 else if (req.amount && selectedCoin) void fetchRate(req.receiveCoin, selectedCoin.symbol, req.amount, chainId);
               }}
-            />
+            />}
             <button
               onClick={handlePay}
               className="serapay-action-primary serapay-shine-button"

@@ -165,12 +165,12 @@ export async function loadSeraCurrencies(chainId: number): Promise<SeraCurrency[
   return Array.from(bySymbol.values()).sort(compareCurrencies);
 }
 
-export async function getCurrencyRate(from: string, to: string, chainId?: number): Promise<RateResult> {
+export async function getCurrencyRate(from: string, to: string, chainId?: number, signal?: AbortSignal): Promise<RateResult> {
   const source = from.toUpperCase();
   const target = to.toUpperCase();
   const params = new URLSearchParams({ from: source, to: target });
   if (chainId) params.set("chainId", String(chainId));
-  const response = await fetch(`/api/integration-demo/rates?${params.toString()}`);
+  const response = await fetch(`/api/integration-demo/rates?${params.toString()}`, { signal });
   const data = await response.json().catch(() => ({}));
   if (!response.ok || !Number.isFinite(Number(data.rate)) || Number(data.rate) <= 0) {
     const errorCode = getSeraPublicErrorCode(data) ?? "sera_unavailable";

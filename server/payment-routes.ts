@@ -21,6 +21,8 @@ import {
   upsertUser,
   createTransaction,
   createDirectTransactionWithReservation,
+  canClaimMenuOrderForSeraSubmission,
+  canClaimPaymentIntentForSeraSubmission,
   getTransactionById,
   getActiveSeraSwapTransactionByCheckoutAttemptKey,
   getTransactionByHash,
@@ -1980,6 +1982,7 @@ async function resolvePayableReferenceAmount({
   chainId,
   paymentIntentId,
   orderId,
+  checkReservation = false,
 }: {
   merchant: Merchant;
   receiveCoin: string;
@@ -1987,7 +1990,8 @@ async function resolvePayableReferenceAmount({
   chainId: number;
   paymentIntentId: string | null;
   orderId: string | null;
-}): Promise<{ amount: string; label: string } | null> {
+  checkReservation?: boolean;
+}): Promise<{ amount: string; label: string; expiresAt?: number } | null> {
   if (!paymentIntentId && !orderId) return null;
   const references: Array<{ amount: string; label: string }> = [];
   let paymentIntent: Awaited<ReturnType<typeof getPaymentIntentById>>;
@@ -2018,8 +2022,28 @@ async function resolvePayableReferenceAmount({
   if (paymentIntentId && orderId && menuOrder?.paymentIntentId !== paymentIntentId) {
     throw new PaymentBindingError("Payment intent is not linked to this menu order", 409);
   }
+  if (checkReservation) {
+    // Funding cannot reuse an existing payment's reservation. Check as a fresh
+    // attempt without claiming it. The actual payment still claims atomically.
+    const candidate = { merchantId: merchant.id, id: uuidv4() };
+    if (paymentIntent) {
+      const owner = paymentIntent.transactionId;
+      const previous = owner && paymentIntent.status === "failed" ? await getTransactionById(owner) : undefined;
+      if (!canClaimPaymentIntentForSeraSubmission(paymentIntent, candidate, previous, new Date())) {
+        throw new PaymentBindingError("This payment intent is no longer available", 409);
+      }
+    }
+    if (menuOrder) {
+      const owner = menuOrder.paymentId || menuOrder.transactionId;
+      const previous = owner && menuOrder.status === "failed" ? await getTransactionById(owner) : undefined;
+      if (!canClaimMenuOrderForSeraSubmission(menuOrder, candidate, previous)) {
+        throw new PaymentBindingError("This menu order is no longer available", 409);
+      }
+    }
+  }
   // When both are named, the larger amount is the one that has to be covered.
-  return references.sort((a, b) => Number(b.amount) - Number(a.amount))[0] ?? null;
+  const reference = references.sort((a, b) => Number(b.amount) - Number(a.amount))[0];
+  return { ...reference, expiresAt: paymentIntent?.expiresAt ? new Date(paymentIntent.expiresAt).getTime() : undefined };
 }
 
 /**
@@ -2155,7 +2179,7 @@ paymentRouter.post("/payment/checkout/sign", requireApiKey as any, async (req: a
   }
 });
 
-/** Check signed merchant terms and expiry before funding, without starting a payment. */
+/** Check payability and price the USDC shortfall without creating or reserving a payment. */
 paymentRouter.post("/payment/checkout/verify", async (req, res) => {
   res.set("Cache-Control", "no-store");
   try {
@@ -2164,21 +2188,96 @@ paymentRouter.post("/payment/checkout/verify", async (req, res) => {
     if (Number(terms.chainId) !== SERA_MAINNET_CHAIN_ID) {
       throw new CheckoutPayloadError("Funding requires an Ethereum mainnet checkout");
     }
-    if (terms.orderId || terms.paymentIntentId) {
-      const { merchant, toAddress } = await resolvePaymentMerchant(terms.receiverAddress);
-      const reference = await resolvePayableReferenceAmount({
-        merchant, receiverAddress: toAddress, receiveCoin: terms.receiveCoin, chainId: SERA_MAINNET_CHAIN_ID,
-        paymentIntentId: terms.paymentIntentId ?? null, orderId: terms.orderId ?? null,
-      });
-      if (reference && terms.amount) {
-        assertAmountMatchesReference(terms.amount, reference.amount, { exact: terms.receiveCoin === "USDC", label: reference.label });
-      }
+    const payerAddress = String(req.body.payerAddress ?? "").trim().toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(payerAddress) || /^0x0{40}$/.test(payerAddress)) {
+      throw new CheckoutPayloadError("Invalid payer address");
     }
-    res.json({ verified: true, status: "open" });
+    if (terms.singleUse && !terms.orderId && !terms.paymentIntentId) {
+      throw new CheckoutPayloadError("This single-use link has no payment record to verify", 409);
+    }
+    const direct = terms.receiveCoin === "USDC";
+    let payAmount: string;
+    let requestedReceiveAmount: string | null;
+    try {
+      payAmount = normalizeDecimalAmount(req.body.payAmount);
+      const received = terms.amount ?? req.body.receiveAmount;
+      requestedReceiveAmount = received == null ? null : normalizeDecimalAmount(received);
+    } catch {
+      throw new CheckoutPayloadError("Invalid checkout amount");
+    }
+    if (Number(payAmount) > 1_000_000 ||
+        (terms.amount && req.body.receiveAmount != null && !sameMicroAmount(terms.amount, req.body.receiveAmount)) ||
+        (direct && requestedReceiveAmount && !sameMicroAmount(requestedReceiveAmount, payAmount))) {
+      throw new CheckoutPayloadError("Amount does not match this checkout");
+    }
+    const { merchant, toAddress } = await resolvePaymentMerchant(terms.receiverAddress);
+    if (toAddress !== terms.receiverAddress.toLowerCase()) {
+      throw new CheckoutPayloadError("The merchant's receiving address has changed", 409);
+    }
+    const payableReference = await resolvePayableReferenceAmount({
+      merchant, receiverAddress: toAddress, receiveCoin: terms.receiveCoin, chainId: SERA_MAINNET_CHAIN_ID,
+      paymentIntentId: terms.paymentIntentId ?? null, orderId: terms.orderId ?? null, checkReservation: true,
+    });
+    if (direct && payableReference) {
+      assertAmountMatchesReference(payAmount, payableReference.amount, { exact: true, label: payableReference.label });
+    }
+    const attemptKey = deriveSeraCheckoutAttemptKey(req.body.checkoutPayload, payerAddress);
+    const active = await getActiveSeraSwapTransactionByCheckoutAttemptKey(attemptKey);
+    // A canceled wallet prompt can leave an unsigned quote. Only its owner
+    // may check a shortfall before refreshing that same pending transaction.
+    const refreshing = active && !direct && active.status === "pending" && active.submitState === "quote_ready"
+      && active.id === req.body.txId && !!active.quoteUuid && active.quoteUuid === req.body.previousQuoteUuid
+      && active.merchantId === merchant.id && active.fromAddress?.toLowerCase() === payerAddress
+      && active.toAddress.toLowerCase() === toAddress && active.chainId === SERA_MAINNET_CHAIN_ID
+      && active.payCoin === "USDC" && active.coin === terms.receiveCoin;
+    if (active && !refreshing) {
+      throw new PaymentBindingError("This checkout already has a payment in progress", 409);
+    }
+    const [payer, recipient] = await Promise.all([
+      screenWalletAddress(payerAddress, "payer_wallet"),
+      screenWalletAddress(toAddress, "recipient_wallet", merchant.id),
+    ]);
+    if (payer.blocked || recipient.blocked) {
+      throw new CheckoutPayloadError("Wallet failed compliance screening", 403);
+    }
+    const usdc = await resolveSeraTokenForChain(SERA_MAINNET_CHAIN_ID, "USDC");
+    if (usdc.address.toLowerCase() !== "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48" || usdc.decimals !== 6) {
+      throw new CheckoutPayloadError("USDC is unavailable on Ethereum", 503);
+    }
+    let maximumPayAmount = payAmount;
+    let walletDepositRaw = toRawTokenAmount(payAmount, 6);
+    let requiresApproval = false;
+    let expiresAt = Math.min(terms.expiresAt ?? Infinity, payableReference?.expiresAt ?? Infinity);
+    if (!direct) {
+      const estimate = await quoteCheckoutSwap({
+        merchant, chainId: SERA_MAINNET_CHAIN_ID, payerAddress, toAddress, payCoin: "USDC",
+        receiveCoin: terms.receiveCoin, payAmount, requestedReceiveAmount, payableReference,
+      });
+      if (active) {
+        // Match /payment/swap/quote. An open amount can reprice, but a fixed
+        // target must still match the payment the wallet is about to refresh.
+        const sameTarget = requestedReceiveAmount === null
+          ? parseSeraTransactionNotes(active.notes).requestedReceiveAmount === null
+          : active.targetReceiveAmountRaw === estimate.quoteResult.targetOutputRaw;
+        if (!sameTarget && !(active.targetReceiveAmountRaw === null &&
+            sameMicroAmount(String(active.amount), estimate.expectedReceiveAmount))) {
+          throw new PaymentBindingError("The previous Sera quote can no longer be refreshed.", 409);
+        }
+      }
+      maximumPayAmount = estimate.maximumPayAmount;
+      walletDepositRaw = estimate.quoteResult.quote.routeParams.initialDepositAmount;
+      requiresApproval = estimate.quoteResult.quote.permit?.authorizationKind === "approval";
+      expiresAt = Math.min(expiresAt, estimate.quoteResult.quote.expiresAt * 1000);
+    }
+    if (Date.now() >= expiresAt) throw new CheckoutPayloadError("This checkout or quote has expired", 410);
+    res.json({ verified: true, status: "open", maximumPayAmount, walletDepositRaw, requiresApproval,
+      ...(Number.isFinite(expiresAt) ? { expiresAt } : {}) });
   } catch (e) {
     if (e instanceof CheckoutPayloadError || e instanceof PaymentBindingError) { res.status(e.status).json({ error: e.message }); return; }
+    if (e instanceof Error && e.message === "Merchant not found") { res.status(404).json({ error: e.message }); return; }
     logSeraOperationFailure("payment/checkout/verify", e);
-    res.status(500).json({ error: "Internal server error" });
+    const response = seraRouteErrorResponse(e);
+    res.status(response.status).json(response.body);
   }
 });
 
@@ -2215,6 +2314,10 @@ paymentRouter.post("/payment/create", async (req, res) => {
       return;
     }
     const amount = checkoutRequest?.amount ?? req.body.amount;
+    if (checkoutRequest?.receiveCoin === "USDC" && checkoutRequest.amount && req.body.amount != null &&
+        !sameMicroAmount(checkoutRequest.amount, req.body.amount)) {
+      throw new CheckoutPayloadError("Amount does not match this USDC checkout");
+    }
     const chainId = checkoutRequest ? checkoutRequest.chainId : req.body.chainId;
     if (!checkoutRequest && (req.body.orderId || req.body.paymentIntentId)) {
       throw new CheckoutPayloadError("Order and payment-intent references require a signed checkout payload.");
@@ -2506,6 +2609,88 @@ paymentRouter.post("/payment/swap/preflight", requireApiKey as any, async (req: 
   }
 });
 
+/** The disposable funding estimate and the payment quote must use the same payer, gas mode and output protection. */
+async function quoteCheckoutSwap({
+  merchant, chainId, payerAddress, toAddress, payCoin, receiveCoin, payAmount, requestedReceiveAmount,
+  requestedExpiration = 0, payableReference,
+}: {
+  merchant: Merchant;
+  chainId: number;
+  payerAddress: string;
+  toAddress: string;
+  payCoin: string;
+  receiveCoin: string;
+  payAmount: string;
+  requestedReceiveAmount: string | null;
+  requestedExpiration?: number;
+  payableReference: Awaited<ReturnType<typeof resolvePayableReferenceAmount>>;
+}) {
+  const baseUrl = getSeraApiBaseUrlForChain(chainId);
+  const [fromToken, toToken, rawConfig, seraNowSec] = await Promise.all([
+    resolveSeraSwapToken(baseUrl, payCoin),
+    resolveSeraSwapToken(baseUrl, receiveCoin),
+    callSeraApi<unknown>({ baseUrl, path: "/config", authMode: "none", merchantId: merchant.id }),
+    getSeraServerTimestamp(baseUrl, merchant.id),
+  ]);
+  const deployment = validateSeraDeploymentConfig(rawConfig, chainId);
+  // Sera explicitly requires deadlines to be based on GET /system/time.
+  // This avoids rejecting otherwise valid payments when a phone clock drifts.
+  const expiration = Number.isInteger(requestedExpiration) && requestedExpiration > seraNowSec + 15
+    ? Math.min(requestedExpiration, seraNowSec + 300)
+    : seraNowSec + 300;
+
+  let fromAmountRaw: string;
+  let targetOutputRaw: string | undefined;
+  try {
+    fromAmountRaw = toRawTokenAmount(payAmount, fromToken.decimals);
+    targetOutputRaw = requestedReceiveAmount
+      ? toRawTokenAmount(requestedReceiveAmount, toToken.decimals)
+      : undefined;
+  } catch (error) {
+    throw new SeraQuoteValidationError(
+      "invalid_request",
+      error instanceof Error ? error.message : "Payment amount exceeds token precision",
+      { field: "amount" },
+    );
+  }
+  const initialRequest: SeraSwapQuoteRequest = {
+    from_token: fromToken.address.toLowerCase() as `0x${string}`,
+    to_token: toToken.address.toLowerCase() as `0x${string}`,
+    from_amount: fromAmountRaw,
+    owner_address: payerAddress as `0x${string}`,
+    recipient: toAddress as `0x${string}`,
+    expiration,
+    // The merchant's protected output is preserved; gas is added to the
+    // payer's maximum input instead of being subtracted from the payout.
+    gas_mode: "pay_more",
+  };
+  const quoteResult = await solveSeraFixedOutputQuote({
+    initialRequest,
+    targetOutputRaw,
+    minimumInputRaw: fromToken.min_trade_amount_raw || "0",
+    minimumInputSymbol: fromToken.symbol,
+    config: rawConfig,
+    expectedChainId: chainId,
+    serverTime: seraNowSec,
+    policy: getSeraFixedOutputPolicy(),
+    requestQuote: (request) => callSeraApi<unknown>({
+      baseUrl,
+      path: "/swap/quote",
+      method: "POST",
+      body: request,
+      authMode: "none",
+      merchantId: merchant.id,
+    }),
+  });
+  const routeParams = quoteResult.quote.routeParams;
+  const expectedReceiveAmount = requestedReceiveAmount ?? fromRawTokenAmount(routeParams.minOutputAmount, toToken.decimals);
+  if (payableReference) {
+    assertAmountMatchesReference(expectedReceiveAmount, payableReference.amount, { exact: false, label: payableReference.label });
+  }
+  const maximumPayAmount = fromRawTokenAmount(routeParams.maxInputAmount, fromToken.decimals);
+  return { deployment, fromToken, toToken, quoteResult, expectedReceiveAmount, maximumPayAmount };
+}
+
 /** POST /api/payment/swap/quote - Sera quote for customer coin -> merchant receive coin */
 paymentRouter.post("/payment/swap/quote", async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -2611,62 +2796,9 @@ paymentRouter.post("/payment/swap/quote", async (req, res) => {
         { field: "chainId" },
       );
     }
-    const baseUrl = getSeraApiBaseUrlForChain(chainId);
-    const [fromToken, toToken, rawConfig, seraNowSec] = await Promise.all([
-      resolveSeraSwapToken(baseUrl, payCoin),
-      resolveSeraSwapToken(baseUrl, receiveCoin),
-      callSeraApi<unknown>({ baseUrl, path: "/config", authMode: "none", merchantId: merchant.id }),
-      getSeraServerTimestamp(baseUrl, merchant.id),
-    ]);
-    const deployment = validateSeraDeploymentConfig(rawConfig, chainId);
-    // Sera explicitly requires deadlines to be based on GET /system/time.
-    // This avoids rejecting otherwise valid payments when a phone clock drifts.
-    const expiration = Number.isInteger(requestedExpiration) && requestedExpiration > seraNowSec + 15
-      ? Math.min(requestedExpiration, seraNowSec + 300)
-      : seraNowSec + 300;
-
-    let fromAmountRaw: string;
-    let targetOutputRaw: string | undefined;
-    try {
-      fromAmountRaw = toRawTokenAmount(payAmount, fromToken.decimals);
-      targetOutputRaw = requestedReceiveAmount
-        ? toRawTokenAmount(requestedReceiveAmount, toToken.decimals)
-        : undefined;
-    } catch (error) {
-      throw new SeraQuoteValidationError(
-        "invalid_request",
-        error instanceof Error ? error.message : "Payment amount exceeds token precision",
-        { field: "amount" },
-      );
-    }
-    const initialRequest: SeraSwapQuoteRequest = {
-      from_token: fromToken.address.toLowerCase() as `0x${string}`,
-      to_token: toToken.address.toLowerCase() as `0x${string}`,
-      from_amount: fromAmountRaw,
-      owner_address: payerAddress as `0x${string}`,
-      recipient: toAddress as `0x${string}`,
-      expiration,
-      // The merchant's protected output is preserved; gas is added to the
-      // payer's maximum input instead of being subtracted from the payout.
-      gas_mode: "pay_more",
-    };
-    const quoteResult = await solveSeraFixedOutputQuote({
-      initialRequest,
-      targetOutputRaw,
-      minimumInputRaw: fromToken.min_trade_amount_raw || "0",
-      minimumInputSymbol: fromToken.symbol,
-      config: rawConfig,
-      expectedChainId: chainId,
-      serverTime: seraNowSec,
-      policy: getSeraFixedOutputPolicy(),
-      requestQuote: (request) => callSeraApi<unknown>({
-        baseUrl,
-        path: "/swap/quote",
-        method: "POST",
-        body: request,
-        authMode: "none",
-        merchantId: merchant.id,
-      }),
+    const { deployment, fromToken, toToken, quoteResult, expectedReceiveAmount, maximumPayAmount } = await quoteCheckoutSwap({
+      merchant, chainId, payerAddress, toAddress, payCoin, receiveCoin, payAmount, requestedReceiveAmount,
+      requestedExpiration, payableReference,
     });
     const quote = quoteResult.quote;
     const routeParams = quote.routeParams;
@@ -2675,11 +2807,6 @@ paymentRouter.post("/payment/swap/quote", async (req, res) => {
     // domain separator), so persist exactly that value for public on-chain
     // settlement reconciliation.
     const intentHash = hashSeraIntentStruct(routeParams);
-    const expectedReceiveAmount = requestedReceiveAmount ?? fromRawTokenAmount(routeParams.minOutputAmount, toToken.decimals);
-    if (payableReference) {
-      assertAmountMatchesReference(expectedReceiveAmount, payableReference.amount, { exact: false, label: payableReference.label });
-    }
-    const maximumPayAmount = fromRawTokenAmount(routeParams.maxInputAmount, fromToken.decimals);
     const authorization = quote.permit;
     const permitDeadlineSeconds = authorization?.typedData?.message.deadline ?? null;
     const quoteExpiresAt = new Date(quote.expiresAt * 1000);

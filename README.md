@@ -27,8 +27,19 @@ Start on Ethereum Sepolia. Each guide includes a copyable implementation prompt,
 On signed Ethereum mainnet links at `/pay/:encoded`, `/wallet/pay/:encoded` and
 `/pay/demo/:encoded`, choose USDC and connect the paying wallet. **Fund with
 Spice Flow** quotes the missing USDC on Ethereum. The wallet can use eligible
-USDC and non-stable assets across nine configured networks when a route
-is available. Sepolia keeps the original checkout.
+USDC and non-stable assets on up to eight of the nine configured networks,
+subject to available routes. Robinhood is excluded because the SDK would
+route through USDG. Sepolia keeps the original checkout.
+
+The server checks the signed link, merchant, payer and current payment status
+before quoting and again before funding. Single-use merchant links require a
+verifiable order or payment intent. For a conversion, checkout shows the total maximum
+and funds only the shortfall in Sera’s wallet deposit. Existing balances
+at Sera can reduce the required deposit to zero. A later rate change can require a new quote.
+The demo requires a wallet that supports raw signing for direct transfers
+and on-chain approvals. The checkout estimates 100,000 gas at the current
+gas price per Ethereum payment or approval and budgets another 100,000
+for an external Ethereum funding transfer. Actual network fees may vary.
 
 The payer reviews the source, maximum debit, fees and any gas purchase before
 funding. After delivery, SeraPay refreshes the balance and any conversion rate.
