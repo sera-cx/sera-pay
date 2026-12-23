@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { getTokensForChain, requireViemChain } from "@spicenet-io/spiceflow-core";
+import { getTokenBySymbol, getTokensForChain, requireViemChain } from "@spicenet-io/spiceflow-core";
 import type { Asset, SupplyFeeQuote, UseActionResult } from "@spicenet-io/spiceflow-ui";
 import { zeroAddress } from "viem";
 import SpiceFeeReview from "../client/src/components/SpiceFeeReview";
@@ -46,7 +46,7 @@ function balanceCharge(asset: Asset): SupplyFeeQuote {
 }
 
 describe("checkout funding source policy", () => {
-  it("keeps all nine configured networks but excludes Robinhood native ETH while its only pivot is USDG", () => {
+  it("limits Robinhood to USDG and keeps native assets available on the other eight networks", () => {
     expect(fundingChains).toContain(4663);
     expect(getTokensForChain(4663).filter(t => t.equivalenceGroup === "USDC").map(t => t.symbol)).toEqual(["USDG"]);
     for (const chainId of fundingChains) {
@@ -54,6 +54,27 @@ describe("checkout funding source policy", () => {
       expect(eligibleFundingSource(native, payer)).toBe(chainId !== 4663);
     }
     expect(eligibleFundingSource({ ...eth, symbol: "USDC" }, payer)).toBe(false);
+  });
+
+  it.each([1, 56, 137, 143, 4114, 4663, 8453, 42161, 99901])("reviews the registered funding route from chain %i", chainId => {
+    expect(fundingChains).toContain(chainId);
+    const symbol = chainId === 4663 ? "USDG" : "USDC";
+    const token = getTokenBySymbol(symbol, chainId)!;
+    const source: Asset = chainId === 1 ? external : { ...external, chainId, symbol, isNative: false,
+      address: token.address, decimals: token.decimals, balance: 35n * 10n ** BigInt(token.decimals) };
+    const cap = chainId === 1 ? plan.sourceSpendCap! : 101n * 10n ** BigInt(token.decimals - 1);
+    const quote = { ...plan, sourceSpendCap: cap, preview: { ...preview, gasFee: 80_000n } };
+    const fees = { ...quote, source: chainId === 1 ? null : { chainId, symbol, decimals: token.decimals,
+      address: token.address, gasFee: 30_000n, spicenetFee: 0n } } as UseActionResult["fees"];
+    expect(reviewFundingFees(quote, source, payer, linked)).toBeNull();
+    expect(reviewFundingFees(fees, source, payer, linked)).toBeNull();
+    if (!fees.source) return;
+    const markup = html(source, quote, { source: fees.source });
+    expect(markup).toContain("10.1 " + symbol);
+    expect(markup).toContain("0.08 USDC");
+    for (const change of [{ symbol: symbol === "USDG" ? "USDC" : "USDG" }, { address: linked }, { chainId: 1 }, { decimals: 8 }]) {
+      expect(reviewFundingFees({ ...fees, source: { ...fees.source, ...change } }, source, payer, linked)).toMatch(/unsupported/);
+    }
   });
 
   it("blocks spending the payer's invoice USDC on fees or gas", () => {

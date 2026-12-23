@@ -1,8 +1,8 @@
-import { getTokenBySymbol, normalizeNativeTokenAddress } from "@spicenet-io/spiceflow-core";
+import { normalizeNativeTokenAddress } from "@spicenet-io/spiceflow-core";
 import type { Asset, SupplyFeeQuote, UseActionResult } from "@spicenet-io/spiceflow-ui";
 import { isAddressEqual, type Address } from "viem";
 import { ethereumUsdc } from "./checkout-funding";
-import { eligibleFundingSource } from "./spice-sources";
+import { checkoutFundingToken, eligibleFundingSource } from "./spice-sources";
 
 type Fees = SupplyFeeQuote | UseActionResult["fees"];
 
@@ -28,7 +28,7 @@ export function reviewFundingFees(
   const unsupported = "This route uses an unsupported conversion. Choose another balance.";
   if (fees.preview.symbol !== ethereumUsdc.symbol || fees.preview.decimals !== ethereumUsdc.decimals) return unsupported;
   if ("source" in fees && fees.source) {
-    const pivot = getTokenBySymbol("USDC", source.chainId);
+    const pivot = checkoutFundingToken(source.chainId);
     if (!pivot || fees.source.chainId !== source.chainId || fees.source.symbol !== pivot.symbol ||
         fees.source.address.toLowerCase() !== pivot.address.toLowerCase() || fees.source.decimals !== pivot.decimals) {
       return unsupported;

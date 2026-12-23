@@ -27,9 +27,17 @@ Start on Ethereum Sepolia. Each guide includes a copyable implementation prompt,
 On signed Ethereum mainnet links at `/pay/:encoded`, `/wallet/pay/:encoded` and
 `/pay/demo/:encoded`, choose USDC and connect the paying wallet. **Fund with
 Spice Flow** quotes the missing USDC on Ethereum. The wallet can use eligible
-USDC and non-stable assets on up to eight of the nine configured networks,
-subject to available routes. Robinhood is excluded because the SDK would
-route through USDG. Sepolia keeps the original checkout.
+balances across nine networks, subject to liquidity. Robinhood Chain accepts
+USDG only. The other networks use eligible USDC or non-stable assets.
+Sepolia keeps the original checkout.
+
+The Robinhood USDG to Ethereum USDC route relies on the unsupported pair
+or network exception in [section 3.8 of the licence](LICENSE#L234-L239).
+Before going live, check Sera’s current networks and tokens. The operator
+must notify the licensor of the pair and network within ten business days
+of first use. If Sera adds coverage, the exception ends 30 days after
+Sera’s official sources show support. Keep the settlement records required
+by section 3.12.
 
 The server checks the signed link, merchant, payer and current payment status
 before quoting and again before funding. Single-use merchant links require a

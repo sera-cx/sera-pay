@@ -4,16 +4,30 @@ import { encodeFunctionData, erc20Abi, isAddressEqual, zeroAddress, type Address
 import { ethereumUsdc } from "./checkout-funding";
 import { fundingChains } from "./checkout-chains";
 
-// Only move the same stablecoin, or buy USDC with a non-stable asset.
-// Sera handles the conversion between the payer's and merchant's stablecoins.
+// Only the registered USDG contract on Robinhood can use this exception.
+// Sera still handles the merchant's conversion from Ethereum USDC.
+const robinhood = 4663;
+const usdg = "0x5fc5360d0400a0fd4f2af552add042d716f1d168";
+
+export function checkoutFundingToken(chainId: number) {
+  const symbol = chainId === robinhood ? "USDG" : "USDC";
+  const token = getTokenBySymbol(symbol, chainId);
+  if (token?.equivalenceGroup !== "USDC" || token.symbol !== symbol) return;
+  if (chainId === robinhood && (token.address.toLowerCase() !== usdg || token.decimals !== 6)) return;
+  return token;
+}
+
 const fundingTokens = new Set(["USDC", "ETH", "cbETH", "WBTC", "cBTC", "WCBTC", "HYPE", "WHYPE", "KNTQ", "ARB"]);
 export function eligibleFundingSource(asset: Asset, payer: Address) {
   if (!fundingChains.includes(asset.chainId) || asset.location === "rollup" || asset._source === "spice" ||
       !asset.owner || !isAddressEqual(asset.owner, payer) || asset.balance <= 0n ||
       asset.balanceError || asset.balanceStatus === "stale") return false;
-  // The SDK prefers registered USDC for cross-chain funding, then falls back
-  // to a different stablecoin (e.g. USDG on Robinhood), even for native ETH.
-  if (asset.chainId !== 1 && getTokenBySymbol("USDC", asset.chainId)?.equivalenceGroup !== "USDC") return false;
+  const fundingToken = checkoutFundingToken(asset.chainId);
+  if (!fundingToken) return false;
+  if (asset.chainId === robinhood) {
+    return !asset.isNative && asset.symbol === fundingToken.symbol && asset.decimals === fundingToken.decimals &&
+      asset.address.toLowerCase() === usdg;
+  }
   if (asset.isNative) {
     const native = requireViemChain(asset.chainId).nativeCurrency;
     return asset.symbol === native.symbol && asset.decimals === native.decimals &&

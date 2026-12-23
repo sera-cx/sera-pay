@@ -74,11 +74,22 @@ describe("Ethereum USDC checkout funding", () => {
     const alternatives = [
       { symbol: "USDT", chainId: 8453, address: "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2" },
       { symbol: "ctUSD", chainId: 4114, address: "0x8d82c4e3c936c7b5724a382a9c5a4e6eb7ab6d5d" },
-      { symbol: "USDG", chainId: 4663, address: "0x5fc5360d0400a0fd4f2af552add042d716f1d168" },
+      { symbol: "USDG", chainId: 8453, address: "0x5fc5360d0400a0fd4f2af552add042d716f1d168" },
     ] as const;
     for (const token of alternatives) {
       expect(eligibleFundingSource({ ...baseUsdc, ...token }, payer)).toBe(false);
       expect(eligibleFundingSource({ ...baseUsdc, ...token, symbol: "USDC" }, payer)).toBe(false);
+    }
+  });
+
+  it("only accepts USDG on Robinhood with the verified contract, precision, balance and payer", () => {
+    const usdG = { ...baseUsdc, chainId: 4663, symbol: "USDG", address: getAddress("0x5fc5360d0400a0fd4f2af552add042d716f1d168") };
+    for (const location of ["embedded", "external"] as const) {
+      expect(eligibleFundingSource({ ...usdG, location }, payer)).toBe(true);
+      const invalid: Partial<Asset>[] = [{ decimals: 18 }, { symbol: "USDC" }, { address: other },
+        { chainId: 1 }, { owner: other }, { balanceStatus: "stale" }, { balance: 0n }, { isNative: true },
+        { address: baseUsdc.address, symbol: "USDC" }, { location: "rollup" }, { _source: "spice" }];
+      for (const change of invalid) expect(eligibleFundingSource({ ...usdG, location, ...change }, payer)).toBe(false);
     }
   });
 
